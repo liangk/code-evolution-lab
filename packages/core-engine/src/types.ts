@@ -81,6 +81,14 @@ export interface RuleDefinition {
   /** Whether this rule needs a Babel AST (vs raw text). */
   needsAst: boolean;
   /**
+   * Experimental rules do not run in a default scan: only when the scan names
+   * their category or id, or sets `includeExperimental`. For rules whose
+   * findings are mostly not real on the corpora they were measured on (the
+   * resource rules: 2 leaks in 122 findings across 359 repositories, Resource
+   * Leaks story, 2026-12-27), so a default report carries none of them.
+   */
+  experimental?: boolean;
+  /**
    * Called once at the start of each scan, for rules that accumulate state
    * across files. The index rules build a registry of Prisma models from
    * `schema.prisma` and then consult it while scanning query call sites;
@@ -128,6 +136,8 @@ export interface ScanOptions {
   categories?: DiagnosticCategory[];
   /** Specific rule IDs to enable (default: all). */
   rules?: string[];
+  /** Run experimental rules too, without naming them (default: false). */
+  includeExperimental?: boolean;
   /** Glob patterns to exclude. */
   exclude?: string[];
 }

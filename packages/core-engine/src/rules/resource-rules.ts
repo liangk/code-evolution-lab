@@ -1,6 +1,13 @@
 /**
  * Resource leak rules — derived from Study 06 (resource-leaks-detector.ts)
  *
+ * EXPERIMENTAL, low severity, off in a default scan (run with
+ * `--category resource`). Calibrated against 359 repositories in the Resource
+ * Leaks story (empirical-study/stories/05-resource-leaks, Stage 2): after
+ * items 1-4 below the three rules report 122 findings there, of which 2 are
+ * real leaks. Few true resource leaks exist for these patterns to find, and
+ * the call names they key on mostly belong to code that manages its handles.
+ *
  * Detects 3 anti-patterns using Babel AST traversal:
  *   resource/unclosed-connection  — DB/socket connection opened without close/release
  *   resource/unclosed-stream      — read/write stream opened without close/destroy
@@ -60,7 +67,9 @@ function functionBodyHasCloseCall(path: any, closeMethods: Set<string>): boolean
     traverse(fnScope.node, {
       noScope: true,
       CallExpression(inner: any) {
-        const method = inner.node.callee?.property?.name;
+        // A bare call counts too: `closeSync(fd)` after `import { closeSync }`
+        // (commitizen, census C006/C007).
+        const method = inner.node.callee?.property?.name || inner.node.callee?.name;
         if (method && closeMethods.has(method)) found = true;
       },
     });
@@ -266,7 +275,7 @@ function detectResourceLeakIssues(filePath: string, content: string, ast: any): 
           } else if (!bindingOf(path)) return;
           if (!functionBodyHasCloseCall(path, CLOSE_METHODS)) {
             issues.push({
-              id: '', rule: 'resource/unclosed-connection', category: 'resource', severity: 'high',
+              id: '', rule: 'resource/unclosed-connection', category: 'resource', severity: 'low',
               file: filePath, line: loc.line, column: loc.column,
               title: `Potentially unclosed connection: ${methodName}`,
               description: `Connection created with '${methodName}' has no apparent close/release call in the same function.`,
@@ -284,7 +293,7 @@ function detectResourceLeakIssues(filePath: string, content: string, ast: any): 
           if (!bindingOf(path)) return;
           if (!functionBodyHasCloseCall(path, new Set(['close', 'end', 'destroy']))) {
             issues.push({
-              id: '', rule: 'resource/unclosed-stream', category: 'resource', severity: 'high',
+              id: '', rule: 'resource/unclosed-stream', category: 'resource', severity: 'low',
               file: filePath, line: loc.line, column: loc.column,
               title: `Potentially unclosed stream: ${methodName}`,
               description: `Stream created with '${methodName}' has no apparent close/destroy call in the same function.`,
@@ -303,7 +312,7 @@ function detectResourceLeakIssues(filePath: string, content: string, ast: any): 
         if (isFsOpen || isBareOpenSync || isFsPromisesOpen) {
           if (!functionBodyHasCloseCall(path, new Set(['close', 'closeSync']))) {
             issues.push({
-              id: '', rule: 'resource/unclosed-file-handle', category: 'resource', severity: 'high',
+              id: '', rule: 'resource/unclosed-file-handle', category: 'resource', severity: 'low',
               file: filePath, line: loc.line, column: loc.column,
               title: 'Unclosed file handle',
               description: 'File opened without a corresponding close() call. File handles are a limited system resource.',
@@ -325,15 +334,15 @@ function detectResourceLeakIssues(filePath: string, content: string, ast: any): 
 
 export const resourceRules: RuleDefinition[] = [
   {
-    id: 'resource/unclosed-connection', name: 'Unclosed Connection', category: 'resource', severity: 'high',
+    id: 'resource/unclosed-connection', name: 'Unclosed Connection', category: 'resource', severity: 'low', experimental: true,
     filePatterns: JS_PATTERNS, needsAst: true, detect: detectResourceLeakIssues,
   },
   {
-    id: 'resource/unclosed-stream', name: 'Unclosed Stream', category: 'resource', severity: 'high',
+    id: 'resource/unclosed-stream', name: 'Unclosed Stream', category: 'resource', severity: 'low', experimental: true,
     filePatterns: JS_PATTERNS, needsAst: true, detect: detectResourceLeakIssues,
   },
   {
-    id: 'resource/unclosed-file-handle', name: 'Unclosed File Handle', category: 'resource', severity: 'high',
+    id: 'resource/unclosed-file-handle', name: 'Unclosed File Handle', category: 'resource', severity: 'low', experimental: true,
     filePatterns: JS_PATTERNS, needsAst: true, detect: detectResourceLeakIssues,
   },
 ];

@@ -26,10 +26,11 @@ Examples:
   $ code-evolution-lab analyze
   $ code-evolution-lab analyze src/server --severity high
   $ code-evolution-lab analyze src/server --category n1 --solutions
+  $ code-evolution-lab analyze --category resource   # experimental rules, off by default
   $ code-evolution-lab analyze server/routes server/commands server/queues
 `)
   .option('-s, --severity <level>', 'Minimum severity: critical|high|medium|low', 'low')
-  .option('-c, --category <cat>', 'Filter by category: loop|memory|index')
+  .option('-c, --category <cat>', 'Filter by category: n1|blocking-io|memory|loop|index|bundle|dom|payload|redos|caching|resource (resource is experimental and runs only when named)')
   .option('-o, --output <dir>', 'Output directory', '.codeevolution')
   .option('--solutions', 'Generate a suggested rewrite for each finding (written to results.json)')
   .option('--json', 'Output JSON only (no console)')

@@ -7,6 +7,48 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+The resource rules were recalibrated against the 359 repositories of the
+Resource Leaks study (Study 06's corpus, rescanned at the same commits), and
+are now **experimental and off by default**. Checked by hand, almost nothing
+they reported was a leak: 2 real leaks in 122 findings at their strictest.
+
+### Upgrading
+
+- **`resource/*` findings disappear from a default scan.** The three rules
+  (`unclosed-connection`, `unclosed-stream`, `unclosed-file-handle`) run only
+  when asked for: `--category resource` on the CLI, their ids in `rules`, or
+  `includeExperimental: true` in `ScanOptions`. The GitHub Action no longer
+  reports them.
+- **Their severity is `low`** (was `high`), so a `fail-on: high` gate never
+  fails on them even when they run.
+- On the study's corpus, 1.5.1 reported 2,419 resource findings; with the
+  category named, this version reports 117.
+
+### Added
+
+- `RuleDefinition.experimental` and `ScanOptions.includeExperimental`: an
+  experimental rule runs only when its category or id is named, or when
+  `includeExperimental` is set.
+
+### Changed
+
+- The resource rules skip code that does not run in a product: tests, specs,
+  examples, samples, benchmarks, demos, docs, `scripts/`, `bin/`, top-level
+  `tools/`, `etc/` and `dev/`, vendored files and minified bundles.
+- They skip module-level calls (acquired once per process), react-redux's
+  `connect()` and `x.getConnection().query(...)` used on the spot.
+- They skip a handle whose ownership leaves the function: returned,
+  resolved, pushed into a pool, piped, given to `pipeline()`, set as a
+  response body, or stored on an owner that closes it; and `this.connect()`.
+- They report a connection or stream only when the code holds it: kept in a
+  local or a member, or `x.connect()` on an `x` made with `new` in the same
+  function.
+
+### Fixed
+
+- The close check now counts a bare `closeSync(fd)` (an imported function), not
+  only `fs.closeSync(fd)`.
+
 ## [1.5.1] - 2026-10-20
 
 ### Fixed

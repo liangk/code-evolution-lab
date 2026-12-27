@@ -13,7 +13,9 @@ const ALL_CATEGORIES: DiagnosticCategory[] = [
 function scanFixtures() {
   const registry = new RuleRegistry();
   registry.registerAll(getAllRules());
-  return analyzeDirectory({ targetPath: FIXTURES_DIR }, registry);
+  // Every category, the experimental resource rules included: these tests are
+  // about what each rule can report, not about a default scan's selection.
+  return analyzeDirectory({ targetPath: FIXTURES_DIR, includeExperimental: true }, registry);
 }
 
 describe('core-engine integration', () => {

@@ -95,3 +95,46 @@ describe('item 3: ownership that moves elsewhere', () => {
     expect(detect(`function Program(o) { this._logger = fs.createWriteStream(o.log); }`)).toEqual(['resource/unclosed-stream']);
   });
 });
+
+describe('experimental: off in a default scan', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { mkdtempSync, writeFileSync, mkdirSync } = require('fs');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { join } = require('path');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { tmpdir } = require('os');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { RuleRegistry, analyzeDirectory } = require('../engine');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { getAllRules } = require('../rules');
+
+  const dir = mkdtempSync(join(tmpdir(), 'resource-exp-'));
+  mkdirSync(join(dir, 'src'));
+  writeFileSync(join(dir, 'src', 'db.js'), LEAK);
+  const registry = new RuleRegistry();
+  registry.registerAll(getAllRules());
+  const resource = (opts: object) => analyzeDirectory({ targetPath: dir, ...opts }, registry)
+    .issues.filter((i: any) => i.category === 'resource').map((i: any) => `${i.rule}:${i.severity}`);
+
+  it('marks all three resource rules experimental and low', () => {
+    for (const r of resourceRules) expect([r.experimental, r.severity]).toEqual([true, 'low']);
+  });
+  it('skips them in a default scan', () => {
+    expect(resource({})).toEqual([]);
+  });
+  it('runs them when the category is named', () => {
+    expect(resource({ categories: ['resource'] })).toEqual(['resource/unclosed-connection:low']);
+  });
+  it('runs one when its id is named', () => {
+    expect(resource({ rules: ['resource/unclosed-connection'] })).toEqual(['resource/unclosed-connection:low']);
+  });
+  it('runs them with includeExperimental', () => {
+    expect(resource({ includeExperimental: true })).toEqual(['resource/unclosed-connection:low']);
+  });
+});
+
+describe('a bare close call counts', () => {
+  it('sees closeSync(fd) as the close of openSync', () => {
+    expect(detect(`function f() { const fd = openSync(p, 'w'); try { writeFileSync(fd, s); } finally { closeSync(fd); } }`)).toEqual([]);
+  });
+});

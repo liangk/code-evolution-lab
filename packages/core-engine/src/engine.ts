@@ -201,11 +201,17 @@ function schemaFirst(a: string, b: string): number {
 }
 
 export function analyzeDirectory(options: ScanOptions, registry: RuleRegistry): AnalysisReport {
-  const { targetPath, includePaths, minSeverity, categories, rules: ruleFilter, exclude } = options;
+  const { targetPath, includePaths, minSeverity, categories, rules: ruleFilter, exclude, includeExperimental } = options;
 
   let activeRules = registry.getAll();
   if (categories?.length) activeRules = activeRules.filter(r => categories.includes(r.category));
   if (ruleFilter?.length) activeRules = activeRules.filter(r => ruleFilter.includes(r.id));
+  // Experimental rules run only when asked for: by category, by id, or with
+  // includeExperimental.
+  if (!includeExperimental) {
+    activeRules = activeRules.filter(r => !r.experimental
+      || !!categories?.includes(r.category) || !!ruleFilter?.includes(r.id));
+  }
 
   // Rules that accumulate state across files start each scan clean.
   for (const rule of activeRules) rule.reset?.();
