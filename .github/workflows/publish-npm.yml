@@ -39,11 +39,25 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
+      # Before npm ci: a stale workspace pin makes npm install the previous
+      # core-engine from the registry, and everything after still passes.
+      - name: Check versions, pins and tag
+        run: npm run check:release
+
       - name: Install dependencies
         run: npm ci
 
       - name: Build workspace packages
         run: npm run build
+
+      # The action runs the committed bundle, not this build.
+      - name: Committed action-dist must match the build
+        run: |
+          if ! git diff --quiet -- github-action/action-dist; then
+            echo "::error::action-dist is stale. Run 'npm run build' and commit it."
+            git diff --stat -- github-action/action-dist
+            exit 1
+          fi
 
       - name: Test
         run: npm test --workspace=core-engine

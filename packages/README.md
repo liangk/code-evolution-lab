@@ -153,33 +153,38 @@ npm run build
 
 ## Releasing
 
-Versions are bumped across all four workspace packages together —
-`core-engine`, `cli`, `replay` and `github-action` — **and every workspace
-dependency pin must be bumped to match**: two in `cli/package.json`, one in
-`github-action/package.json`. Missing one of those has broken a release twice
-(1.2.0: the `replay` pin in `cli`; 1.3.0: the `core-engine` pin in
-`github-action`). Before `npm install`, this should print nothing:
+`core-engine`, `cli` and `github-action` share one version. `replay` has its
+own and is bumped only when it changes. From `packages/`:
+
+1. Set the new version in `core-engine/package.json`, `cli/package.json` and
+   `github-action/package.json`, **and set the `@code-evolution/core-engine` pin
+   in `cli` and `github-action` to match**. If `replay` was bumped, its pin in
+   `cli` too. `npm version --workspaces` does not touch the pins.
+2. In `cli/CHANGELOG.md`, rename `[Unreleased]` to `[x.y.z] - date` and add an
+   empty `[Unreleased]` above it.
+3. Install, build everything, test and check:
 
 ```bash
-v=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' core-engine/package.json | head -1)
-grep -rn '"@code-evolution/' --include=package.json cli core-engine replay github-action \
-  | grep -v '"name"' | grep -vF "\"$v\""
+npm install
+npm run build                            # all of it: build:core leaves action-dist stale
+npm test --workspace=core-engine
+npm run check:release                    # must say "Ready to release x.y.z"
+npm publish --dry-run --workspace=cli    # check the tarball
 ```
 
-It reads the version with `sed` rather than `node`: on Git Bash, `node` is
-often aliased to `winpty node`, which refuses to run inside `$( )` and fails
-with `stdin is not a tty`.
-
-`npm version --workspaces` does not touch them, and a stale pin makes
-npm treat the workspace package as an external one and fail to resolve it from
-the registry. Regenerate `package-lock.json` afterwards or `npm ci` will read
-the old resolution.
+4. Commit everything, `package-lock.json` and `action-dist` included, then tag:
 
 ```bash
-npm publish --dry-run --workspace=cli   # check the tarball before tagging
-git commit -am "release: x.y.z" && git push
+git commit -am "Release x.y.z: ..." && git push
 git tag vx.y.z && git push origin vx.y.z
 ```
+
+`check:release` exists because a stale pin fails silently. npm installs the
+previous `core-engine` from the registry instead of linking the workspace, and
+the build and tests still pass. It broke 1.2.0 (the `replay` pin in `cli`) and
+1.3.0 (the `core-engine` pin in `github-action`), and the first `v1.6.0` tag
+had to be withdrawn because its `action-dist` bundled 1.5.1. The publish
+workflow runs the same check before anything reaches npm.
 
 Tag after pushing the commit. Publishing runs from CI with provenance, so a
 local `npm publish` will fail.

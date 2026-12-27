@@ -10,6 +10,7 @@
     "github-action"
   ],
   "scripts": {
+    "check:release": "node scripts/check-release.js",
     "build": "npm run build --workspaces --if-present",
     "build:core": "npm run build --workspace=core-engine",
     "build:cli": "npm run build --workspace=cli",
