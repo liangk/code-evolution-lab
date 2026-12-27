@@ -16,6 +16,37 @@ const CONNECTION_METHODS = new Set(['createConnection', 'connect', 'createPool',
 const STREAM_METHODS = new Set(['createReadStream', 'createWriteStream']);
 const CLOSE_METHODS = new Set(['close', 'end', 'destroy', 'release', 'disconnect', 'dispose']);
 
+// Code that does not run in a product: tests, examples, benchmarks, docs,
+// scripts, CLI entry points, vendored and minified bundles (Resource Leaks
+// Stage 2, item 1). A leak needs a long-lived process that acquires again
+// and again; none of these is one, and in the story's labelled sample they
+// were the largest class of false positive (eval/criteria.md, fp-tooling).
+// Decided 2026-12-24 to keep this in the resource rules, as payload and
+// blocking-io keep their own NOT_SERVED_PATH, rather than in the shared
+// walker: a walker change would move every category's published figures.
+const NOT_PRODUCT_PATH = new RegExp([
+  String.raw`(^|/)(test|tests|__tests__|spec|specs|__fixtures__|fixtures|cypress|e2e|integration-tests|system-tests?|doctests)(/|$)`,
+  String.raw`(^|/)[\w.-]+\.(test|spec)(/|$)`,
+  String.raw`[._-](test|spec|e2e)\.[cm]?[jt]sx?$`,
+  String.raw`(^|/)(examples?|samples?|sandbox|playground|benchmarks?|demos?|docs?)(/|$)`,
+  String.raw`(^|/)(scripts|bin)(/|$)`,
+  // Top level only: a library's src/tools/ or src/dev/ can be product code.
+  String.raw`^(tools|etc|dev)/`,
+  String.raw`(^|/)(vendor|\.yarn)(/|$)|\.min\.[cm]?js$`,
+].join('|'), 'i');
+
+/** A bundle rather than source: any line this long is generated. */
+function looksMinified(content: string): boolean {
+  let start = 0;
+  while (start < content.length) {
+    const end = content.indexOf('\n', start);
+    const stop = end === -1 ? content.length : end;
+    if (stop - start > 1000) return true;
+    start = stop + 1;
+  }
+  return false;
+}
+
 function snippetAt(code: string, line: number): string {
   return (code.split('\n')[line - 1] ?? '').trim().slice(0, 120);
 }
@@ -39,9 +70,123 @@ function functionBodyHasCloseCall(path: any, closeMethods: Set<string>): boolean
   return found;
 }
 
+// Local names bound to react-redux / redux imports: `connect(mapState)` there
+// is a component wrapper, not a connection (Stage 2, item 2).
+const REDUX_SOURCE = /^(react-redux|redux)$|^@reduxjs\//;
+function reduxBindings(ast: any): Set<string> {
+  const names = new Set<string>();
+  for (const stmt of ast?.program?.body ?? []) {
+    if (stmt.type !== 'ImportDeclaration' || !REDUX_SOURCE.test(String(stmt.source?.value))) continue;
+    for (const sp of stmt.specifiers ?? []) if (sp.local?.name) names.add(sp.local.name);
+  }
+  return names;
+}
+
+/**
+ * A connection call that acquires nothing (Stage 2, item 2):
+ * - `connect(mapState)(Component)`: a higher-order component, the result is
+ *   called at once (react-redux, also when `connect` is a parameter);
+ * - `connect` imported from react-redux or redux;
+ * - `x.getConnection().query(...)`: an accessor whose result is used on the
+ *   spot as a query builder or wrapper (knex, MikroORM), not held.
+ */
+function rootIsThis(obj: any): boolean {
+  while (obj?.type === 'MemberExpression') obj = obj.object;
+  return obj?.type === 'ThisExpression';
+}
+
+function isNotAnAcquisition(path: any, methodName: string, redux: Set<string>): boolean {
+  const node = path.node;
+  const parent = path.parent;
+  if (methodName === 'connect' && parent?.type === 'CallExpression' && parent.callee === node) return true;
+  if (node.callee?.type === 'Identifier' && redux.has(node.callee.name)) return true;
+  if (methodName === 'getConnection' && parent?.type === 'MemberExpression' && parent.object === node
+    && !['then', 'catch', 'finally'].includes(parent.property?.name)) return true;
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Ownership moving elsewhere (Stage 2, item 3)
+// ---------------------------------------------------------------------------
+// A handle that leaves the function is released by whoever receives it, so
+// "no close in this function" says nothing. Connections and streams differ in
+// what counts as leaving: a stream handed to any call is consumed there
+// (pipeline, pipe, a reader, a form body); a connection passed to a helper is
+// still the caller's to release (`query(conn, sql)` is the classic leak), so
+// only a hand-over by name counts for connections.
+
+const WRAPPERS = new Set(['AwaitExpression', 'TSAsExpression', 'TSNonNullExpression', 'ParenthesizedExpression', 'TSSatisfiesExpression']);
+const CONNECTION_HANDOVER = new Set(['resolve', 'push', 'unshift', 'set', 'add', 'callback', 'cb', 'done']);
+const CLOSE_NAMES = 'end|close|destroy|release|disconnect|dispose|quit|terminate|closeSync';
+
+function calleeName(call: any): string | undefined {
+  return call?.callee?.property?.name || call?.callee?.name;
+}
+
+/** Does this use of the value (an expression path) pass it out of the function? */
+function leavesHere(p: any, kind: 'connection' | 'stream', content: string): boolean | 'variable' {
+  while (p.parentPath && WRAPPERS.has(p.parent.type)) p = p.parentPath;
+  const parent = p.parent;
+  const node = p.node;
+  if (!parent) return false;
+  if (parent.type === 'ReturnStatement' || parent.type === 'YieldExpression') return true;
+  if (parent.type === 'ArrowFunctionExpression' && parent.body === node) return true;
+  if (parent.type === 'ObjectProperty' && parent.value === node) return true;
+  if (parent.type === 'ArrayExpression' || parent.type === 'SpreadElement') return true;
+  if ((parent.type === 'CallExpression' || parent.type === 'NewExpression') && parent.arguments?.includes(node)) {
+    return kind === 'stream' || CONNECTION_HANDOVER.has(calleeName(parent) ?? '');
+  }
+  if (kind === 'stream' && parent.type === 'MemberExpression' && parent.object === node
+    && ['pipe', 'pipeTo', 'pipeThrough'].includes(parent.property?.name)) return true;
+  if (parent.type === 'AssignmentExpression' && parent.right === node) {
+    const left = parent.left;
+    if (left.type === 'Identifier') return 'variable';
+    if (left.type === 'MemberExpression') {
+      const prop = left.property?.name;
+      if (!prop) return false;
+      // A response body (Koa's ctx.body) is sent and closed by the framework.
+      if (prop === 'body') return true;
+      // Stored on an owner: released only if the owner closes it somewhere.
+      return new RegExp(String.raw`\.${prop}\??\.(${CLOSE_NAMES})\(`).test(content);
+    }
+  }
+  if (parent.type === 'VariableDeclarator' && parent.init === node && parent.id?.type === 'Identifier') return 'variable';
+  return false;
+}
+
+/** The acquired value (at `path`) leaves the function, directly or through a variable. */
+function ownershipMoves(path: any, kind: 'connection' | 'stream', content: string): boolean {
+  const direct = leavesHere(path, kind, content);
+  if (direct !== 'variable') return direct;
+  let p = path;
+  while (p.parentPath && WRAPPERS.has(p.parent.type)) p = p.parentPath;
+  const name = p.parent.type === 'VariableDeclarator' ? p.parent.id.name : p.parent.left.name;
+  const fn = path.getFunctionParent?.();
+  if (!fn) return false;
+  let moved = false;
+  // traverse(node, { noScope }) rather than fn.traverse(): the outer pass has
+  // no scope, and path.traverse() without one throws, which the caller's
+  // try/catch would turn into "no findings for the rest of the file".
+  try {
+    traverse(fn.node, {
+      noScope: true,
+      Identifier(ref: any) {
+        if (moved || ref.node.name !== name || ref.node === p.parent.id || ref.node === p.parent.left) return;
+        if (!ref.isReferencedIdentifier?.()) return;
+        if (leavesHere(ref, kind, content) === true) moved = true;
+      },
+    });
+  } catch {
+    return false;
+  }
+  return moved;
+}
+
 function detectResourceLeakIssues(filePath: string, content: string, ast: any): DiagnosticIssue[] {
   if (!ast) return [];
+  if (NOT_PRODUCT_PATH.test(filePath.replace(/\\/g, '/')) || looksMinified(content)) return [];
   const issues: DiagnosticIssue[] = [];
+  const redux = reduxBindings(ast);
 
   try {
     traverse(ast, {
@@ -53,8 +198,17 @@ function detectResourceLeakIssues(filePath: string, content: string, ast: any): 
         const methodName = callee?.property?.name || callee?.name;
         const loc = node.loc?.start;
         if (!methodName || !loc) return;
+        // Module level: acquired once when the module loads and kept for the
+        // life of the process, which is not a leak (Stage 2, item 2; the
+        // story's sample had 0 tp in 40 module-level connections).
+        if (!path.getFunctionParent?.()) return;
 
         if (CONNECTION_METHODS.has(methodName)) {
+          if (isNotAnAcquisition(path, methodName, redux)) return;
+          // `this.connect()`: the object connects itself and owns the
+          // connection; its own disconnect/close is the release.
+          if (methodName === 'connect' && rootIsThis(callee?.object)) return;
+          if (ownershipMoves(path, 'connection', content)) return;
           if (!functionBodyHasCloseCall(path, CLOSE_METHODS)) {
             issues.push({
               id: '', rule: 'resource/unclosed-connection', category: 'resource', severity: 'high',
@@ -71,6 +225,7 @@ function detectResourceLeakIssues(filePath: string, content: string, ast: any): 
         }
 
         if (STREAM_METHODS.has(methodName)) {
+          if (ownershipMoves(path, 'stream', content)) return;
           if (!functionBodyHasCloseCall(path, new Set(['close', 'end', 'destroy']))) {
             issues.push({
               id: '', rule: 'resource/unclosed-stream', category: 'resource', severity: 'high',
