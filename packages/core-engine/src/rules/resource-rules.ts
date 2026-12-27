@@ -182,6 +182,55 @@ function ownershipMoves(path: any, kind: 'connection' | 'stream', content: strin
   return moved;
 }
 
+// ---------------------------------------------------------------------------
+// Report only what is held (Stage 2, item 4)
+// ---------------------------------------------------------------------------
+// Decided 2026-12-27: report few, report true. After items 1-3 the rules
+// still reported 431 findings with 0 of 40 sampled a leak; the two leaks
+// found both kept the handle under a name and never closed it (blessed's
+// this._logger write stream; pm2's `new inspector.Session()` connected and
+// never disconnected). So a finding now needs a handle that this code holds.
+
+/** Where the acquired value is kept: a local name, a member of an owner, or nowhere. */
+function bindingOf(path: any): 'local' | 'member' | null {
+  let p = path;
+  while (p.parentPath && WRAPPERS.has(p.parent.type)) p = p.parentPath;
+  const par = p.parent;
+  if (par?.type === 'VariableDeclarator' && par.init === p.node && par.id?.type === 'Identifier') return 'local';
+  if (par?.type === 'AssignmentExpression' && par.right === p.node) {
+    if (par.left.type === 'Identifier') return 'local';
+    if (par.left.type === 'MemberExpression') return 'member';
+  }
+  return null;
+}
+
+/**
+ * For `x.connect()`: the path of `new X(...)` that made `x` in this same
+ * function, or null. A client made elsewhere and connected here is its
+ * owner's to close (a client's own connect(), a pool's, a holder's).
+ */
+function receiverMadeHere(path: any): any | null {
+  const obj = path.node.callee?.object;
+  if (obj?.type !== 'Identifier') return null;
+  const fn = path.getFunctionParent?.();
+  if (!fn) return null;
+  let made: any = null;
+  try {
+    traverse(fn.node, {
+      noScope: true,
+      VariableDeclarator(d: any) {
+        if (d.node.id?.type !== 'Identifier' || d.node.id.name !== obj.name) return;
+        let init = d.get('init');
+        while (init?.node && WRAPPERS.has(init.node.type)) init = init.get('expression');
+        if (init?.node?.type === 'NewExpression') made = init;
+      },
+    });
+  } catch {
+    return null;
+  }
+  return made;
+}
+
 function detectResourceLeakIssues(filePath: string, content: string, ast: any): DiagnosticIssue[] {
   if (!ast) return [];
   if (NOT_PRODUCT_PATH.test(filePath.replace(/\\/g, '/')) || looksMinified(content)) return [];
@@ -209,6 +258,12 @@ function detectResourceLeakIssues(filePath: string, content: string, ast: any): 
           // connection; its own disconnect/close is the release.
           if (methodName === 'connect' && rootIsThis(callee?.object)) return;
           if (ownershipMoves(path, 'connection', content)) return;
+          // `x.connect()` connects x: report only an x made here. A bare
+          // `connect()` (nats) returns the connection: report it if held.
+          if (methodName === 'connect' && callee?.type === 'MemberExpression') {
+            const made = receiverMadeHere(path);
+            if (!made || ownershipMoves(made, 'connection', content)) return;
+          } else if (!bindingOf(path)) return;
           if (!functionBodyHasCloseCall(path, CLOSE_METHODS)) {
             issues.push({
               id: '', rule: 'resource/unclosed-connection', category: 'resource', severity: 'high',
@@ -226,6 +281,7 @@ function detectResourceLeakIssues(filePath: string, content: string, ast: any): 
 
         if (STREAM_METHODS.has(methodName)) {
           if (ownershipMoves(path, 'stream', content)) return;
+          if (!bindingOf(path)) return;
           if (!functionBodyHasCloseCall(path, new Set(['close', 'end', 'destroy']))) {
             issues.push({
               id: '', rule: 'resource/unclosed-stream', category: 'resource', severity: 'high',
