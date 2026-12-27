@@ -6,6 +6,9 @@ on:
     tags:
       - 'v*.*.*'
 
+# npm trusts this workflow directly (trusted publishing over OIDC), so there is
+# no npm token to store or renew. Each package names this repository and this
+# file name in its npm settings: renaming the file breaks publishing.
 permissions:
   contents: read
   id-token: write
@@ -23,21 +26,11 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: 20
+          node-version: 24 # trusted publishing needs npm 11.5.1 or later
           registry-url: https://registry.npmjs.org/
-          cache: npm
-          cache-dependency-path: packages/package-lock.json
-
-      - name: Verify npm auth
-        run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "NPM_TOKEN secret is empty or not set"; exit 1
-          fi
-          npm whoami
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          package-manager-cache: false # no shared cache in a release build
 
       # Before npm ci: a stale workspace pin makes npm install the previous
       # core-engine from the registry, and everything after still passes.
@@ -68,8 +61,6 @@ jobs:
       # isn't there yet is the failure mode that broke the 1.2.0 release.
       - name: Publish @code-evolution/core-engine
         run: npm publish --workspace=core-engine --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   publish-cli:
     runs-on: ubuntu-latest
@@ -84,12 +75,11 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: 20
+          node-version: 24 # trusted publishing needs npm 11.5.1 or later
           registry-url: https://registry.npmjs.org/
-          cache: npm
-          cache-dependency-path: packages/package-lock.json
+          package-manager-cache: false # no shared cache in a release build
 
       - name: Install dependencies
         run: npm ci
@@ -99,8 +89,6 @@ jobs:
 
       - name: Publish code-evolution-lab
         run: npm publish --workspace=cli --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   # Users pin the action to the major tag (`@v1`, per the README). Move it to
   # this release once both packages are published, so `@v1` is never behind.

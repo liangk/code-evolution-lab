@@ -186,5 +186,23 @@ the build and tests still pass. It broke 1.2.0 (the `replay` pin in `cli`) and
 had to be withdrawn because its `action-dist` bundled 1.5.1. The publish
 workflow runs the same check before anything reaches npm.
 
-Tag after pushing the commit. Publishing runs from CI with provenance, so a
-local `npm publish` will fail.
+Tag after pushing the commit. Publish from CI only, never from a local machine.
+
+### npm access
+
+CI publishes through npm trusted publishing, so there is no npm token. On
+npmjs.com, `@code-evolution/core-engine` and `code-evolution-lab` each need a
+trusted publisher (package Settings, Trusted publishing, GitHub Actions):
+
+| Field | Value |
+|---|---|
+| Organization or user | `liangk` |
+| Repository | `code-evolution-lab` |
+| Workflow filename | `publish-npm.yml` |
+| Environment name | leave empty |
+| Allowed actions | allow `npm publish` (new entries allow only `npm stage publish`) |
+
+A new entry expires unless it publishes successfully within 2 days, so add it
+on the day of a release. npm does not validate the fields when saving; a typo
+shows up as `ENEEDAUTH` at publish time. Entries cannot be edited: delete the
+wrong one, add it again, then re-run the failed jobs.
