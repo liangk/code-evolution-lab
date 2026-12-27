@@ -1,7 +1,412 @@
 /******/ (() => { // webpackBootstrap
 /******/ 	var __webpack_modules__ = ({
 
-/***/ 3606:
+/***/ 2293:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.getChangedFiles = getChangedFiles;
+exports.filterIssuesByFiles = filterIssuesByFiles;
+exports.filterReportByFiles = filterReportByFiles;
+const github = __importStar(__nccwpck_require__(2146));
+/**
+ * Fetch the set of files changed in the current pull request, as paths
+ * relative to the repository root. Paginates: the API caps per_page at 100.
+ * Returns an empty set when not running in a PR context.
+ */
+async function getChangedFiles(context, token) {
+    const pr = context.payload.pull_request;
+    if (!pr)
+        return new Set();
+    const octokit = github.getOctokit(token);
+    const files = await octokit.paginate(octokit.rest.pulls.listFiles, {
+        ...context.repo,
+        pull_number: pr.number,
+        per_page: 100,
+    });
+    return new Set(files.map(f => f.filename));
+}
+/**
+ * Issue paths are relative to the scanned directory (the `path` input);
+ * PR file paths are relative to the repo root. `scanPrefix` is the scanned
+ * directory relative to the repo root ('' when scanning the root).
+ */
+function repoPath(issue, scanPrefix) {
+    return scanPrefix ? `${scanPrefix}/${issue.file}` : issue.file;
+}
+/**
+ * Filter a list of issues down to only those in the given set of files.
+ * Used to scope both the current-scan report and a baseline diff to the
+ * same set of changed files, so summary counts and itemized lists agree.
+ */
+function filterIssuesByFiles(issues, files, scanPrefix = '') {
+    return issues.filter(issue => files.has(repoPath(issue, scanPrefix)));
+}
+/**
+ * Filter an analysis report to only include issues in the given changed
+ * files, rebuilding its summary counts to match the filtered issue list.
+ */
+function filterReportByFiles(report, files, scanPrefix = '') {
+    const filtered = filterIssuesByFiles(report.issues, files, scanPrefix);
+    const bySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
+    const byCategory = {
+        n1: 0, 'blocking-io': 0, memory: 0, loop: 0, index: 0,
+        resource: 0, bundle: 0, dom: 0, payload: 0, redos: 0, caching: 0,
+    };
+    for (const i of filtered) {
+        bySeverity[i.severity]++;
+        if (i.category in byCategory)
+            byCategory[i.category]++;
+    }
+    return {
+        ...report,
+        summary: {
+            ...report.summary,
+            issuesFound: filtered.length,
+            bySeverity,
+            byCategory,
+        },
+        issues: filtered,
+    };
+}
+//# sourceMappingURL=diff-filter.js.map
+
+/***/ }),
+
+/***/ 6925:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+const core = __importStar(__nccwpck_require__(6618));
+const github = __importStar(__nccwpck_require__(2146));
+const path_1 = __nccwpck_require__(6928);
+const fs_1 = __nccwpck_require__(9896);
+const core_engine_1 = __nccwpck_require__(9931);
+const pr_comment_1 = __nccwpck_require__(2327);
+const diff_filter_1 = __nccwpck_require__(2293);
+const SEVERITY_ORDER = { critical: 0, high: 1, medium: 2, low: 3, none: 4 };
+const SEVERITIES = ['critical', 'high', 'medium', 'low'];
+function readChoice(name, fallback, allowed) {
+    const value = (core.getInput(name) || fallback).trim().toLowerCase();
+    if (!allowed.includes(value)) {
+        throw new Error(`Invalid '${name}' input: '${value}'. Must be one of: ${allowed.join(', ')}.`);
+    }
+    return value;
+}
+/**
+ * Find the baseline snapshot. The CLI (`code-evolution-lab scan [path]`) writes
+ * it to .codeevolution/ in the directory it was run from, i.e. the repo root;
+ * older setups may have it next to the scanned path instead.
+ */
+function findBaseline(workspace, targetPath) {
+    const candidates = [
+        (0, path_1.join)(workspace, '.codeevolution', 'baseline.json'),
+        (0, path_1.join)(targetPath, '.codeevolution', 'baseline.json'),
+    ];
+    return candidates.find(p => (0, fs_1.existsSync)(p));
+}
+function loadBaseline(path) {
+    try {
+        const parsed = JSON.parse((0, fs_1.readFileSync)(path, 'utf-8'));
+        if (!Array.isArray(parsed?.issueHashes) || !Array.isArray(parsed?.issues)) {
+            throw new Error('missing issueHashes/issues');
+        }
+        return parsed;
+    }
+    catch (err) {
+        core.warning(`Ignoring baseline at ${path}: ${err.message}`);
+        return undefined;
+    }
+}
+/** Create the action's PR comment, or update it if a previous run left one. */
+async function upsertComment(token, prNumber, body) {
+    const { context } = github;
+    const octokit = github.getOctokit(token);
+    const comments = await octokit.paginate(octokit.rest.issues.listComments, {
+        ...context.repo,
+        issue_number: prNumber,
+        per_page: 100,
+    });
+    const existing = comments.find(c => c.body?.includes(pr_comment_1.COMMENT_MARKER));
+    if (existing) {
+        await octokit.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+        core.info('PR comment updated');
+    }
+    else {
+        await octokit.rest.issues.createComment({ ...context.repo, issue_number: prNumber, body });
+        core.info('PR comment posted');
+    }
+}
+async function run() {
+    try {
+        const inputPath = core.getInput('path') || '.';
+        const severity = readChoice('severity', 'medium', SEVERITIES);
+        const failOn = readChoice('fail-on', 'critical', [...SEVERITIES, 'none']);
+        const useBaseline = core.getInput('baseline') === 'true';
+        const postComment = core.getInput('comment') === 'true';
+        const token = core.getInput('github-token') || process.env.GITHUB_TOKEN || '';
+        const workspace = (0, path_1.resolve)(process.env.GITHUB_WORKSPACE || '.');
+        const targetPath = (0, path_1.resolve)(inputPath);
+        if (!(0, fs_1.existsSync)(targetPath) || !(0, fs_1.statSync)(targetPath).isDirectory()) {
+            throw new Error(`'path' input '${inputPath}' is not a directory (resolved to ${targetPath}).`);
+        }
+        const outputDir = (0, path_1.join)(targetPath, '.codeevolution');
+        // Issue paths are relative to targetPath; PR file paths are relative to
+        // the repo root. This prefix maps one onto the other.
+        const rel = (0, path_1.relative)(workspace, targetPath).replace(/\\/g, '/');
+        const scanPrefix = rel.startsWith('..') || (0, path_1.isAbsolute)(rel) ? '' : rel;
+        core.info(`Scanning: ${targetPath}`);
+        core.info(`Min severity: ${severity}`);
+        const registry = new core_engine_1.RuleRegistry();
+        registry.registerAll((0, core_engine_1.getAllRules)());
+        const report = (0, core_engine_1.analyzeDirectory)({ targetPath, minSeverity: severity }, registry);
+        // Write output files
+        (0, core_engine_1.writeJsonReport)(report, outputDir);
+        (0, core_engine_1.writeMarkdownReport)(report, outputDir);
+        (0, core_engine_1.writeScoreFile)(report, outputDir);
+        // Set outputs (baseline counts default to 0 so `> 0` checks in workflows work)
+        core.setOutput('issues-found', report.summary.issuesFound);
+        core.setOutput('confidence-score', report.summary.confidenceScore);
+        core.setOutput('new-issues', 0);
+        core.setOutput('resolved-issues', 0);
+        // Baseline comparison (repo-wide — tracks overall drift since the baseline was captured)
+        let diff;
+        const baselinePath = useBaseline ? findBaseline(workspace, targetPath) : undefined;
+        const baseline = baselinePath ? loadBaseline(baselinePath) : undefined;
+        if (baseline) {
+            diff = (0, core_engine_1.compareBaseline)(baseline, report);
+            core.setOutput('new-issues', diff.newIssues.length);
+            core.setOutput('resolved-issues', diff.resolvedIssues.length);
+            core.info(`Baseline ${(0, path_1.relative)(workspace, baselinePath)}: +${diff.newIssues.length} new, -${diff.resolvedIssues.length} resolved`);
+        }
+        // Scope everything PR-facing (comment + fail check) to the files this PR
+        // actually changed, so a pre-existing issue elsewhere in the repo can't
+        // fail a PR that never touched it, and the comment's summary table always
+        // matches its itemized lists.
+        let filteredReport = report;
+        let prDiff = diff;
+        const pr = github.context.payload.pull_request;
+        if (pr) {
+            if (!token) {
+                core.warning('No github-token available: the fail check covers the whole repo, not just this PR\'s changed files.');
+            }
+            else {
+                try {
+                    const changedFiles = await (0, diff_filter_1.getChangedFiles)(github.context, token);
+                    filteredReport = (0, diff_filter_1.filterReportByFiles)(report, changedFiles, scanPrefix);
+                    if (diff) {
+                        prDiff = {
+                            ...diff,
+                            newIssues: (0, diff_filter_1.filterIssuesByFiles)(diff.newIssues, changedFiles, scanPrefix),
+                            resolvedIssues: (0, diff_filter_1.filterIssuesByFiles)(diff.resolvedIssues, changedFiles, scanPrefix),
+                        };
+                    }
+                }
+                catch (err) {
+                    core.warning(`Could not filter by changed files: ${err.message}`);
+                }
+            }
+        }
+        // Post PR comment. A failure here (e.g. read-only token on a fork PR)
+        // must not change the check result.
+        if (postComment && pr && token) {
+            try {
+                await upsertComment(token, pr.number, (0, pr_comment_1.formatPrComment)(filteredReport, prDiff));
+            }
+            catch (err) {
+                core.warning(`Could not post PR comment: ${err.message}`);
+            }
+        }
+        // Log summary
+        core.info(`Issues: ${report.summary.issuesFound}`);
+        core.info(`Score: ${report.summary.confidenceScore}/100`);
+        // Fail check if threshold exceeded — scoped to the PR's changed files on
+        // PR runs (filteredReport === report on push/schedule runs, where there's
+        // no "changed files" concept to scope to).
+        if (failOn !== 'none') {
+            const failOrder = SEVERITY_ORDER[failOn];
+            const hasFailure = filteredReport.issues.some(i => SEVERITY_ORDER[i.severity] <= failOrder);
+            if (hasFailure) {
+                core.setFailed(`Issues found at severity '${failOn}' or above.`);
+            }
+        }
+    }
+    catch (error) {
+        core.setFailed(error.message);
+    }
+}
+run();
+//# sourceMappingURL=index.js.map
+
+/***/ }),
+
+/***/ 2327:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.COMMENT_MARKER = void 0;
+exports.formatPrComment = formatPrComment;
+function severityIcon(s) {
+    switch (s) {
+        case 'critical': return '🔴';
+        case 'high': return '🟠';
+        case 'medium': return '🟡';
+        default: return '🟢';
+    }
+}
+function issueRow(issue) {
+    let row = `${severityIcon(issue.severity)} **[${issue.rule}]** \`${issue.file}:${issue.line}\`\n`;
+    row += `> ${issue.description}\n`;
+    if (issue.studyReference) {
+        row += `> *${issue.studyReference}`;
+        if (issue.empiricalSpeedup)
+            row += ` — ${issue.empiricalSpeedup}`;
+        row += `*\n`;
+    }
+    return row;
+}
+/** Hidden marker used to find and update this action's comment on re-runs. */
+exports.COMMENT_MARKER = '<!-- code-evolution-diagnostics -->';
+function formatPrComment(report, diff) {
+    let md = `${exports.COMMENT_MARKER}\n## Code Evolution Diagnostics\n\n`;
+    // Summary table
+    const cats = ['n1', 'loop', 'memory', 'payload', 'index', 'blocking-io', 'redos', 'bundle', 'dom', 'caching', 'resource'];
+    if (diff) {
+        md += `| Category | New | Resolved | Total |\n|----------|-----|----------|-------|\n`;
+        for (const cat of cats) {
+            const total = report.summary.byCategory[cat];
+            const newCount = diff.newIssues.filter(i => i.category === cat).length;
+            const resolvedCount = diff.resolvedIssues.filter(i => i.category === cat).length;
+            if (total > 0 || newCount > 0 || resolvedCount > 0) {
+                md += `| ${cat} | ${newCount > 0 ? `+${newCount}` : '0'} | ${resolvedCount > 0 ? `-${resolvedCount}` : '0'} | ${total} |\n`;
+            }
+        }
+    }
+    else {
+        md += `| Category | Issues |\n|----------|--------|\n`;
+        for (const cat of cats) {
+            const count = report.summary.byCategory[cat];
+            if (count > 0)
+                md += `| ${cat} | ${count} |\n`;
+        }
+    }
+    // New issues (if baseline comparison available)
+    if (diff && diff.newIssues.length > 0) {
+        md += `\n### New Issues in This PR\n\n`;
+        for (const issue of diff.newIssues.slice(0, 10)) {
+            md += issueRow(issue) + '\n';
+        }
+        if (diff.newIssues.length > 10) {
+            md += `*... and ${diff.newIssues.length - 10} more new issues*\n\n`;
+        }
+    }
+    else if (!diff && report.issues.length > 0) {
+        md += `\n### Top Issues\n\n`;
+        for (const issue of report.issues.slice(0, 10)) {
+            md += issueRow(issue) + '\n';
+        }
+        if (report.issues.length > 10) {
+            md += `*... and ${report.issues.length - 10} more issues (see .codeevolution/hotspots.md)*\n\n`;
+        }
+    }
+    // Resolved
+    if (diff && diff.resolvedIssues.length > 0) {
+        md += `### Resolved Issues\n\n`;
+        for (const issue of diff.resolvedIssues.slice(0, 5)) {
+            md += `✅ ~~${issue.rule}~~ \`${issue.file}:${issue.line}\`\n`;
+        }
+        if (diff.resolvedIssues.length > 5) {
+            md += `*... and ${diff.resolvedIssues.length - 5} more resolved*\n`;
+        }
+        md += '\n';
+    }
+    // Score
+    md += `**Score: ${report.summary.confidenceScore}/100**`;
+    if (diff) {
+        const arrow = diff.scoreDelta >= 0 ? '📈' : '📉';
+        md += ` ${arrow} (was ${diff.previousScore} — ${diff.scoreDelta >= 0 ? '+' : ''}${diff.scoreDelta})`;
+    }
+    md += '\n\n';
+    md += `---\n*Powered by [Code Evolution Lab](https://codeevolutionlab.com) — Evolution-Aware Static Analysis*\n`;
+    return md;
+}
+//# sourceMappingURL=pr-comment.js.map
+
+/***/ }),
+
+/***/ 9413:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -61,7 +466,7 @@ const crypto_1 = __nccwpck_require__(6982);
 // reproduced. `../package.json` resolves from both src/ (tests) and dist/
 // (published), and npm always ships package.json regardless of `files`.
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const VERSION = (__nccwpck_require__(3361)/* .version */ .rE);
+const VERSION = (__nccwpck_require__(7394)/* .version */ .rE);
 // `.cjs` is collected since 1.5.0 (Blocking I/O Stage 2, item 2). Only rules
 // whose filePatterns list `*.cjs` read it: the blocking-io rules so far.
 const JS_EXTENSIONS = new Set(['.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs']);
@@ -414,7 +819,7 @@ function writeOutputFiles(report, outputDir) {
 
 /***/ }),
 
-/***/ 4850:
+/***/ 9931:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
 "use strict";
@@ -422,7 +827,7 @@ function writeOutputFiles(report, outputDir) {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.generateTransformationCandidates = exports.analyzeCodePattern = exports.WEIGHT_PRESETS = exports.FitnessCalculator = exports.toAsync = exports.BlockingIoSolutionGenerator = exports.addRowLimit = exports.PayloadSolutionGenerator = exports.IndexSolutionGenerator = exports.N1SolutionGenerator = exports.BaseSolutionGenerator = exports.hasSolutionGenerator = exports.attachSolutions = exports.generateSolutionsFor = exports.generateScoreText = exports.writeScoreFile = exports.printBaselineDiff = exports.printReport = exports.generateMarkdownReport = exports.writeMarkdownReport = exports.writeJsonReport = exports.foreignKeyCoverage = exports.indexRuleMetrics = exports.parseSchema = exports.cachingRules = exports.redosRules = exports.payloadRules = exports.domRules = exports.bundleRules = exports.resourceRules = exports.blockingIoRules = exports.n1Rules = exports.resetIndexRuleCache = exports.indexRules = exports.memoryRules = exports.loopRules = exports.getAllRules = exports.writeOutputFiles = exports.compareBaseline = exports.createBaseline = exports.calculateScore = exports.hashIssue = exports.analyzeDirectory = exports.analyzeFile = exports.RuleRegistry = void 0;
 // Core engine — public API
-var engine_1 = __nccwpck_require__(3606);
+var engine_1 = __nccwpck_require__(9413);
 Object.defineProperty(exports, "RuleRegistry", ({ enumerable: true, get: function () { return engine_1.RuleRegistry; } }));
 Object.defineProperty(exports, "analyzeFile", ({ enumerable: true, get: function () { return engine_1.analyzeFile; } }));
 Object.defineProperty(exports, "analyzeDirectory", ({ enumerable: true, get: function () { return engine_1.analyzeDirectory; } }));
@@ -432,7 +837,7 @@ Object.defineProperty(exports, "createBaseline", ({ enumerable: true, get: funct
 Object.defineProperty(exports, "compareBaseline", ({ enumerable: true, get: function () { return engine_1.compareBaseline; } }));
 Object.defineProperty(exports, "writeOutputFiles", ({ enumerable: true, get: function () { return engine_1.writeOutputFiles; } }));
 // Rules
-var rules_1 = __nccwpck_require__(8966);
+var rules_1 = __nccwpck_require__(9123);
 Object.defineProperty(exports, "getAllRules", ({ enumerable: true, get: function () { return rules_1.getAllRules; } }));
 Object.defineProperty(exports, "loopRules", ({ enumerable: true, get: function () { return rules_1.loopRules; } }));
 Object.defineProperty(exports, "memoryRules", ({ enumerable: true, get: function () { return rules_1.memoryRules; } }));
@@ -448,12 +853,12 @@ Object.defineProperty(exports, "redosRules", ({ enumerable: true, get: function 
 Object.defineProperty(exports, "cachingRules", ({ enumerable: true, get: function () { return rules_1.cachingRules; } }));
 // Schema analysis, exposed for study harnesses so corpus figures come from the
 // same implementation the CLI ships rather than a second parser that can drift.
-var index_rules_1 = __nccwpck_require__(1548);
+var index_rules_1 = __nccwpck_require__(1181);
 Object.defineProperty(exports, "parseSchema", ({ enumerable: true, get: function () { return index_rules_1.parseSchema; } }));
 Object.defineProperty(exports, "indexRuleMetrics", ({ enumerable: true, get: function () { return index_rules_1.indexRuleMetrics; } }));
 Object.defineProperty(exports, "foreignKeyCoverage", ({ enumerable: true, get: function () { return index_rules_1.foreignKeyCoverage; } }));
 // Reporters
-var reporter_1 = __nccwpck_require__(3698);
+var reporter_1 = __nccwpck_require__(258);
 Object.defineProperty(exports, "writeJsonReport", ({ enumerable: true, get: function () { return reporter_1.writeJsonReport; } }));
 Object.defineProperty(exports, "writeMarkdownReport", ({ enumerable: true, get: function () { return reporter_1.writeMarkdownReport; } }));
 Object.defineProperty(exports, "generateMarkdownReport", ({ enumerable: true, get: function () { return reporter_1.generateMarkdownReport; } }));
@@ -462,7 +867,7 @@ Object.defineProperty(exports, "printBaselineDiff", ({ enumerable: true, get: fu
 Object.defineProperty(exports, "writeScoreFile", ({ enumerable: true, get: function () { return reporter_1.writeScoreFile; } }));
 Object.defineProperty(exports, "generateScoreText", ({ enumerable: true, get: function () { return reporter_1.generateScoreText; } }));
 // Solutions
-var solutions_1 = __nccwpck_require__(7653);
+var solutions_1 = __nccwpck_require__(8740);
 Object.defineProperty(exports, "generateSolutionsFor", ({ enumerable: true, get: function () { return solutions_1.generateSolutionsFor; } }));
 Object.defineProperty(exports, "attachSolutions", ({ enumerable: true, get: function () { return solutions_1.attachSolutions; } }));
 Object.defineProperty(exports, "hasSolutionGenerator", ({ enumerable: true, get: function () { return solutions_1.hasSolutionGenerator; } }));
@@ -481,7 +886,7 @@ Object.defineProperty(exports, "generateTransformationCandidates", ({ enumerable
 
 /***/ }),
 
-/***/ 8957:
+/***/ 256:
 /***/ ((__unused_webpack_module, exports) => {
 
 "use strict";
@@ -563,29 +968,29 @@ function printBaselineDiff(diff) {
 
 /***/ }),
 
-/***/ 3698:
+/***/ 258:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.generateScoreText = exports.writeScoreFile = exports.printBaselineDiff = exports.printReport = exports.generateMarkdownReport = exports.writeMarkdownReport = exports.writeJsonReport = void 0;
-var json_reporter_1 = __nccwpck_require__(2890);
+var json_reporter_1 = __nccwpck_require__(1709);
 Object.defineProperty(exports, "writeJsonReport", ({ enumerable: true, get: function () { return json_reporter_1.writeJsonReport; } }));
-var markdown_reporter_1 = __nccwpck_require__(4555);
+var markdown_reporter_1 = __nccwpck_require__(4164);
 Object.defineProperty(exports, "writeMarkdownReport", ({ enumerable: true, get: function () { return markdown_reporter_1.writeMarkdownReport; } }));
 Object.defineProperty(exports, "generateMarkdownReport", ({ enumerable: true, get: function () { return markdown_reporter_1.generateMarkdownReport; } }));
-var console_reporter_1 = __nccwpck_require__(8957);
+var console_reporter_1 = __nccwpck_require__(256);
 Object.defineProperty(exports, "printReport", ({ enumerable: true, get: function () { return console_reporter_1.printReport; } }));
 Object.defineProperty(exports, "printBaselineDiff", ({ enumerable: true, get: function () { return console_reporter_1.printBaselineDiff; } }));
-var score_1 = __nccwpck_require__(1604);
+var score_1 = __nccwpck_require__(8027);
 Object.defineProperty(exports, "writeScoreFile", ({ enumerable: true, get: function () { return score_1.writeScoreFile; } }));
 Object.defineProperty(exports, "generateScoreText", ({ enumerable: true, get: function () { return score_1.generateScoreText; } }));
 //# sourceMappingURL=index.js.map
 
 /***/ }),
 
-/***/ 2890:
+/***/ 1709:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
 "use strict";
@@ -604,7 +1009,7 @@ function writeJsonReport(report, outputDir) {
 
 /***/ }),
 
-/***/ 4555:
+/***/ 4164:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
 "use strict";
@@ -688,7 +1093,7 @@ function writeMarkdownReport(report, outputDir) {
 
 /***/ }),
 
-/***/ 1604:
+/***/ 8027:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
 "use strict";
@@ -739,7 +1144,7 @@ function writeScoreFile(report, outputDir) {
 
 /***/ }),
 
-/***/ 9902:
+/***/ 6851:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -1126,7 +1531,7 @@ function findHandlerPath(file, start) {
 
 /***/ }),
 
-/***/ 5522:
+/***/ 5163:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -1180,8 +1585,8 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.blockingIoRules = void 0;
 const traverse_1 = __importDefault(__nccwpck_require__(8254));
 const t = __importStar(__nccwpck_require__(9185));
-const blocking_io_reach_1 = __nccwpck_require__(9902);
-const blocking_io_generator_1 = __nccwpck_require__(535);
+const blocking_io_reach_1 = __nccwpck_require__(6851);
+const blocking_io_generator_1 = __nccwpck_require__(8802);
 /**
  * `.cjs` is scanned by the blocking-io rules only (Stage 2, item 2): Study 02
  * scanned it, and CommonJS build output and config are where it is common.
@@ -1702,7 +2107,7 @@ exports.blockingIoRules = [
 
 /***/ }),
 
-/***/ 4581:
+/***/ 4585:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -1807,7 +2212,7 @@ exports.bundleRules = [
 
 /***/ }),
 
-/***/ 2429:
+/***/ 3084:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -1944,7 +2349,7 @@ exports.cachingRules = [
 
 /***/ }),
 
-/***/ 7601:
+/***/ 2518:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -2349,7 +2754,7 @@ function classifyDatabaseCall(callExpr, method, ctx, resultIsAwaited = false, al
 
 /***/ }),
 
-/***/ 4732:
+/***/ 5645:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -2499,7 +2904,7 @@ exports.domRules = [
 
 /***/ }),
 
-/***/ 1548:
+/***/ 1181:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -3175,7 +3580,7 @@ exports.indexRules = [
 
 /***/ }),
 
-/***/ 8966:
+/***/ 9123:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
 "use strict";
@@ -3183,39 +3588,39 @@ exports.indexRules = [
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.cachingRules = exports.redosRules = exports.payloadRules = exports.domRules = exports.bundleRules = exports.resourceRules = exports.blockingIoRules = exports.n1Rules = exports.resetIndexRuleCache = exports.indexRules = exports.memoryRules = exports.loopRules = void 0;
 exports.getAllRules = getAllRules;
-const loop_rules_1 = __nccwpck_require__(292);
-const memory_rules_1 = __nccwpck_require__(8081);
-const index_rules_1 = __nccwpck_require__(1548);
-const n1_rules_1 = __nccwpck_require__(1259);
-const blocking_io_rules_1 = __nccwpck_require__(5522);
-const resource_rules_1 = __nccwpck_require__(3926);
-const bundle_rules_1 = __nccwpck_require__(4581);
-const dom_rules_1 = __nccwpck_require__(4732);
-const payload_rules_1 = __nccwpck_require__(5282);
-const redos_rules_1 = __nccwpck_require__(81);
-const caching_rules_1 = __nccwpck_require__(2429);
-var loop_rules_2 = __nccwpck_require__(292);
+const loop_rules_1 = __nccwpck_require__(6147);
+const memory_rules_1 = __nccwpck_require__(5246);
+const index_rules_1 = __nccwpck_require__(1181);
+const n1_rules_1 = __nccwpck_require__(6328);
+const blocking_io_rules_1 = __nccwpck_require__(5163);
+const resource_rules_1 = __nccwpck_require__(245);
+const bundle_rules_1 = __nccwpck_require__(4585);
+const dom_rules_1 = __nccwpck_require__(5645);
+const payload_rules_1 = __nccwpck_require__(6331);
+const redos_rules_1 = __nccwpck_require__(9840);
+const caching_rules_1 = __nccwpck_require__(3084);
+var loop_rules_2 = __nccwpck_require__(6147);
 Object.defineProperty(exports, "loopRules", ({ enumerable: true, get: function () { return loop_rules_2.loopRules; } }));
-var memory_rules_2 = __nccwpck_require__(8081);
+var memory_rules_2 = __nccwpck_require__(5246);
 Object.defineProperty(exports, "memoryRules", ({ enumerable: true, get: function () { return memory_rules_2.memoryRules; } }));
-var index_rules_2 = __nccwpck_require__(1548);
+var index_rules_2 = __nccwpck_require__(1181);
 Object.defineProperty(exports, "indexRules", ({ enumerable: true, get: function () { return index_rules_2.indexRules; } }));
 Object.defineProperty(exports, "resetIndexRuleCache", ({ enumerable: true, get: function () { return index_rules_2.resetIndexRuleCache; } }));
-var n1_rules_2 = __nccwpck_require__(1259);
+var n1_rules_2 = __nccwpck_require__(6328);
 Object.defineProperty(exports, "n1Rules", ({ enumerable: true, get: function () { return n1_rules_2.n1Rules; } }));
-var blocking_io_rules_2 = __nccwpck_require__(5522);
+var blocking_io_rules_2 = __nccwpck_require__(5163);
 Object.defineProperty(exports, "blockingIoRules", ({ enumerable: true, get: function () { return blocking_io_rules_2.blockingIoRules; } }));
-var resource_rules_2 = __nccwpck_require__(3926);
+var resource_rules_2 = __nccwpck_require__(245);
 Object.defineProperty(exports, "resourceRules", ({ enumerable: true, get: function () { return resource_rules_2.resourceRules; } }));
-var bundle_rules_2 = __nccwpck_require__(4581);
+var bundle_rules_2 = __nccwpck_require__(4585);
 Object.defineProperty(exports, "bundleRules", ({ enumerable: true, get: function () { return bundle_rules_2.bundleRules; } }));
-var dom_rules_2 = __nccwpck_require__(4732);
+var dom_rules_2 = __nccwpck_require__(5645);
 Object.defineProperty(exports, "domRules", ({ enumerable: true, get: function () { return dom_rules_2.domRules; } }));
-var payload_rules_2 = __nccwpck_require__(5282);
+var payload_rules_2 = __nccwpck_require__(6331);
 Object.defineProperty(exports, "payloadRules", ({ enumerable: true, get: function () { return payload_rules_2.payloadRules; } }));
-var redos_rules_2 = __nccwpck_require__(81);
+var redos_rules_2 = __nccwpck_require__(9840);
 Object.defineProperty(exports, "redosRules", ({ enumerable: true, get: function () { return redos_rules_2.redosRules; } }));
-var caching_rules_2 = __nccwpck_require__(2429);
+var caching_rules_2 = __nccwpck_require__(3084);
 Object.defineProperty(exports, "cachingRules", ({ enumerable: true, get: function () { return caching_rules_2.cachingRules; } }));
 function getAllRules() {
     return [
@@ -3236,7 +3641,7 @@ function getAllRules() {
 
 /***/ }),
 
-/***/ 292:
+/***/ 6147:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -3686,7 +4091,7 @@ exports.loopRules = [
 
 /***/ }),
 
-/***/ 8081:
+/***/ 5246:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -3998,7 +4403,7 @@ exports.memoryRules = [
 
 /***/ }),
 
-/***/ 1259:
+/***/ 6328:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -4045,7 +4450,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.n1Rules = void 0;
 const traverse_1 = __importDefault(__nccwpck_require__(8254));
-const db_call_heuristics_1 = __nccwpck_require__(7601);
+const db_call_heuristics_1 = __nccwpck_require__(2518);
 const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
 /** Helpers that split a collection into fixed-size batches. */
 const BATCH_PRODUCERS = /^(chunk|chunked|chunks|batch|batched|batches|partition|paginate|splitIntoChunks|toChunks)$/i;
@@ -4509,7 +4914,7 @@ exports.n1Rules = [
 
 /***/ }),
 
-/***/ 5282:
+/***/ 6331:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -4564,7 +4969,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.payloadRules = void 0;
 exports.relationExpressionDepth = relationExpressionDepth;
 const traverse_1 = __importDefault(__nccwpck_require__(8254));
-const db_call_heuristics_1 = __nccwpck_require__(7601);
+const db_call_heuristics_1 = __nccwpck_require__(2518);
 const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
 /**
  * Finders that return a collection. A payload rule is about rows coming back,
@@ -6441,7 +6846,7 @@ exports.payloadRules = [
 
 /***/ }),
 
-/***/ 81:
+/***/ 9840:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -6626,7 +7031,7 @@ exports.redosRules = [
 
 /***/ }),
 
-/***/ 3926:
+/***/ 245:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -6759,7 +7164,7 @@ exports.resourceRules = [
 
 /***/ }),
 
-/***/ 8788:
+/***/ 2567:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
 "use strict";
@@ -6777,8 +7182,8 @@ exports.resourceRules = [
  */
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.BaseSolutionGenerator = void 0;
-const fitness_calculator_1 = __nccwpck_require__(318);
-const code_transformer_1 = __nccwpck_require__(6950);
+const fitness_calculator_1 = __nccwpck_require__(5917);
+const code_transformer_1 = __nccwpck_require__(5853);
 class BaseSolutionGenerator {
     constructor(preset = 'balanced') {
         this.fitnessCalculator = new fitness_calculator_1.FitnessCalculator(preset);
@@ -6864,7 +7269,7 @@ exports.BaseSolutionGenerator = BaseSolutionGenerator;
 
 /***/ }),
 
-/***/ 535:
+/***/ 8802:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
 "use strict";
@@ -6912,7 +7317,7 @@ exports.BlockingIoSolutionGenerator = exports.REFACTOR_PREFIX = void 0;
 exports.asyncFormOf = asyncFormOf;
 exports.toAsync = toAsync;
 const parser_1 = __nccwpck_require__(1755);
-const base_generator_1 = __nccwpck_require__(8788);
+const base_generator_1 = __nccwpck_require__(2567);
 /** fs sync method -> fs.promises method with the same arguments and result. */
 const FS_PROMISES = {
     readFileSync: 'readFile', writeFileSync: 'writeFile', appendFileSync: 'appendFile', copyFileSync: 'copyFile',
@@ -7061,7 +7466,7 @@ function toAsync(code, rule) {
 
 /***/ }),
 
-/***/ 6950:
+/***/ 5853:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -7369,7 +7774,7 @@ function generateTransformationCandidates(originalCode) {
 
 /***/ }),
 
-/***/ 318:
+/***/ 5917:
 /***/ ((__unused_webpack_module, exports) => {
 
 "use strict";
@@ -7559,7 +7964,7 @@ exports.FitnessCalculator = FitnessCalculator;
 
 /***/ }),
 
-/***/ 4693:
+/***/ 4547:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
 "use strict";
@@ -7599,8 +8004,8 @@ exports.FitnessCalculator = FitnessCalculator;
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.IndexSolutionGenerator = void 0;
 exports.addIndexToModel = addIndexToModel;
-const base_generator_1 = __nccwpck_require__(8788);
-const index_rules_1 = __nccwpck_require__(1548);
+const base_generator_1 = __nccwpck_require__(2567);
+const index_rules_1 = __nccwpck_require__(1181);
 class IndexSolutionGenerator extends base_generator_1.BaseSolutionGenerator {
     constructor() {
         super(...arguments);
@@ -7722,7 +8127,7 @@ function lastIndexWhere(items, test) {
 
 /***/ }),
 
-/***/ 7653:
+/***/ 8740:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
 "use strict";
@@ -7743,28 +8148,28 @@ exports.extractVariables = exports.parseCodeSafe = exports.generateTransformatio
 exports.hasSolutionGenerator = hasSolutionGenerator;
 exports.generateSolutionsFor = generateSolutionsFor;
 exports.attachSolutions = attachSolutions;
-const n1_generator_1 = __nccwpck_require__(6500);
-const index_generator_1 = __nccwpck_require__(4693);
-const payload_generator_1 = __nccwpck_require__(9031);
-const blocking_io_generator_1 = __nccwpck_require__(535);
-var base_generator_1 = __nccwpck_require__(8788);
+const n1_generator_1 = __nccwpck_require__(8495);
+const index_generator_1 = __nccwpck_require__(4547);
+const payload_generator_1 = __nccwpck_require__(9418);
+const blocking_io_generator_1 = __nccwpck_require__(8802);
+var base_generator_1 = __nccwpck_require__(2567);
 Object.defineProperty(exports, "BaseSolutionGenerator", ({ enumerable: true, get: function () { return base_generator_1.BaseSolutionGenerator; } }));
-var n1_generator_2 = __nccwpck_require__(6500);
+var n1_generator_2 = __nccwpck_require__(8495);
 Object.defineProperty(exports, "N1SolutionGenerator", ({ enumerable: true, get: function () { return n1_generator_2.N1SolutionGenerator; } }));
-var index_generator_2 = __nccwpck_require__(4693);
+var index_generator_2 = __nccwpck_require__(4547);
 Object.defineProperty(exports, "IndexSolutionGenerator", ({ enumerable: true, get: function () { return index_generator_2.IndexSolutionGenerator; } }));
 Object.defineProperty(exports, "addIndexToModel", ({ enumerable: true, get: function () { return index_generator_2.addIndexToModel; } }));
-var payload_generator_2 = __nccwpck_require__(9031);
+var payload_generator_2 = __nccwpck_require__(9418);
 Object.defineProperty(exports, "PayloadSolutionGenerator", ({ enumerable: true, get: function () { return payload_generator_2.PayloadSolutionGenerator; } }));
 Object.defineProperty(exports, "addRowLimit", ({ enumerable: true, get: function () { return payload_generator_2.addRowLimit; } }));
 Object.defineProperty(exports, "DEFAULT_ROW_LIMIT", ({ enumerable: true, get: function () { return payload_generator_2.DEFAULT_ROW_LIMIT; } }));
-var blocking_io_generator_2 = __nccwpck_require__(535);
+var blocking_io_generator_2 = __nccwpck_require__(8802);
 Object.defineProperty(exports, "BlockingIoSolutionGenerator", ({ enumerable: true, get: function () { return blocking_io_generator_2.BlockingIoSolutionGenerator; } }));
 Object.defineProperty(exports, "toAsync", ({ enumerable: true, get: function () { return blocking_io_generator_2.toAsync; } }));
-var fitness_calculator_1 = __nccwpck_require__(318);
+var fitness_calculator_1 = __nccwpck_require__(5917);
 Object.defineProperty(exports, "FitnessCalculator", ({ enumerable: true, get: function () { return fitness_calculator_1.FitnessCalculator; } }));
 Object.defineProperty(exports, "WEIGHT_PRESETS", ({ enumerable: true, get: function () { return fitness_calculator_1.WEIGHT_PRESETS; } }));
-var code_transformer_1 = __nccwpck_require__(6950);
+var code_transformer_1 = __nccwpck_require__(5853);
 Object.defineProperty(exports, "analyzeCodePattern", ({ enumerable: true, get: function () { return code_transformer_1.analyzeCodePattern; } }));
 Object.defineProperty(exports, "generateTransformationCandidates", ({ enumerable: true, get: function () { return code_transformer_1.generateTransformationCandidates; } }));
 Object.defineProperty(exports, "parseCodeSafe", ({ enumerable: true, get: function () { return code_transformer_1.parseCodeSafe; } }));
@@ -7812,7 +8217,7 @@ async function attachSolutions(issues, context = {}) {
 
 /***/ }),
 
-/***/ 6500:
+/***/ 8495:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
@@ -7883,8 +8288,8 @@ exports.N1SolutionGenerator = void 0;
 const generator_1 = __importDefault(__nccwpck_require__(7797));
 const traverse_1 = __importDefault(__nccwpck_require__(8254));
 const t = __importStar(__nccwpck_require__(9185));
-const base_generator_1 = __nccwpck_require__(8788);
-const code_transformer_1 = __nccwpck_require__(6950);
+const base_generator_1 = __nccwpck_require__(2567);
+const code_transformer_1 = __nccwpck_require__(5853);
 class N1SolutionGenerator extends base_generator_1.BaseSolutionGenerator {
     constructor() {
         super(...arguments);
@@ -8192,7 +8597,7 @@ exports.N1SolutionGenerator = N1SolutionGenerator;
 
 /***/ }),
 
-/***/ 9031:
+/***/ 9418:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
 "use strict";
@@ -8237,7 +8642,7 @@ exports.PayloadSolutionGenerator = exports.DEFAULT_ROW_LIMIT = void 0;
 exports.builderKindOf = builderKindOf;
 exports.addRowLimit = addRowLimit;
 const parser_1 = __nccwpck_require__(1755);
-const base_generator_1 = __nccwpck_require__(8788);
+const base_generator_1 = __nccwpck_require__(2567);
 /** The cap the suggestion writes. A round number a reader will replace. */
 exports.DEFAULT_ROW_LIMIT = 100;
 const ROW_LIMIT_RULES = new Set([
@@ -8510,411 +8915,6 @@ function isKnexChain(call) {
     return false;
 }
 //# sourceMappingURL=payload-generator.js.map
-
-/***/ }),
-
-/***/ 2293:
-/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
-
-"use strict";
-
-var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    var desc = Object.getOwnPropertyDescriptor(m, k);
-    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
-      desc = { enumerable: true, get: function() { return m[k]; } };
-    }
-    Object.defineProperty(o, k2, desc);
-}) : (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    o[k2] = m[k];
-}));
-var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
-    Object.defineProperty(o, "default", { enumerable: true, value: v });
-}) : function(o, v) {
-    o["default"] = v;
-});
-var __importStar = (this && this.__importStar) || (function () {
-    var ownKeys = function(o) {
-        ownKeys = Object.getOwnPropertyNames || function (o) {
-            var ar = [];
-            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
-            return ar;
-        };
-        return ownKeys(o);
-    };
-    return function (mod) {
-        if (mod && mod.__esModule) return mod;
-        var result = {};
-        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
-        __setModuleDefault(result, mod);
-        return result;
-    };
-})();
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.getChangedFiles = getChangedFiles;
-exports.filterIssuesByFiles = filterIssuesByFiles;
-exports.filterReportByFiles = filterReportByFiles;
-const github = __importStar(__nccwpck_require__(2146));
-/**
- * Fetch the set of files changed in the current pull request, as paths
- * relative to the repository root. Paginates: the API caps per_page at 100.
- * Returns an empty set when not running in a PR context.
- */
-async function getChangedFiles(context, token) {
-    const pr = context.payload.pull_request;
-    if (!pr)
-        return new Set();
-    const octokit = github.getOctokit(token);
-    const files = await octokit.paginate(octokit.rest.pulls.listFiles, {
-        ...context.repo,
-        pull_number: pr.number,
-        per_page: 100,
-    });
-    return new Set(files.map(f => f.filename));
-}
-/**
- * Issue paths are relative to the scanned directory (the `path` input);
- * PR file paths are relative to the repo root. `scanPrefix` is the scanned
- * directory relative to the repo root ('' when scanning the root).
- */
-function repoPath(issue, scanPrefix) {
-    return scanPrefix ? `${scanPrefix}/${issue.file}` : issue.file;
-}
-/**
- * Filter a list of issues down to only those in the given set of files.
- * Used to scope both the current-scan report and a baseline diff to the
- * same set of changed files, so summary counts and itemized lists agree.
- */
-function filterIssuesByFiles(issues, files, scanPrefix = '') {
-    return issues.filter(issue => files.has(repoPath(issue, scanPrefix)));
-}
-/**
- * Filter an analysis report to only include issues in the given changed
- * files, rebuilding its summary counts to match the filtered issue list.
- */
-function filterReportByFiles(report, files, scanPrefix = '') {
-    const filtered = filterIssuesByFiles(report.issues, files, scanPrefix);
-    const bySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
-    const byCategory = {
-        n1: 0, 'blocking-io': 0, memory: 0, loop: 0, index: 0,
-        resource: 0, bundle: 0, dom: 0, payload: 0, redos: 0, caching: 0,
-    };
-    for (const i of filtered) {
-        bySeverity[i.severity]++;
-        if (i.category in byCategory)
-            byCategory[i.category]++;
-    }
-    return {
-        ...report,
-        summary: {
-            ...report.summary,
-            issuesFound: filtered.length,
-            bySeverity,
-            byCategory,
-        },
-        issues: filtered,
-    };
-}
-//# sourceMappingURL=diff-filter.js.map
-
-/***/ }),
-
-/***/ 6925:
-/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
-
-"use strict";
-
-var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    var desc = Object.getOwnPropertyDescriptor(m, k);
-    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
-      desc = { enumerable: true, get: function() { return m[k]; } };
-    }
-    Object.defineProperty(o, k2, desc);
-}) : (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    o[k2] = m[k];
-}));
-var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
-    Object.defineProperty(o, "default", { enumerable: true, value: v });
-}) : function(o, v) {
-    o["default"] = v;
-});
-var __importStar = (this && this.__importStar) || (function () {
-    var ownKeys = function(o) {
-        ownKeys = Object.getOwnPropertyNames || function (o) {
-            var ar = [];
-            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
-            return ar;
-        };
-        return ownKeys(o);
-    };
-    return function (mod) {
-        if (mod && mod.__esModule) return mod;
-        var result = {};
-        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
-        __setModuleDefault(result, mod);
-        return result;
-    };
-})();
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const core = __importStar(__nccwpck_require__(6618));
-const github = __importStar(__nccwpck_require__(2146));
-const path_1 = __nccwpck_require__(6928);
-const fs_1 = __nccwpck_require__(9896);
-const core_engine_1 = __nccwpck_require__(4850);
-const pr_comment_1 = __nccwpck_require__(2327);
-const diff_filter_1 = __nccwpck_require__(2293);
-const SEVERITY_ORDER = { critical: 0, high: 1, medium: 2, low: 3, none: 4 };
-const SEVERITIES = ['critical', 'high', 'medium', 'low'];
-function readChoice(name, fallback, allowed) {
-    const value = (core.getInput(name) || fallback).trim().toLowerCase();
-    if (!allowed.includes(value)) {
-        throw new Error(`Invalid '${name}' input: '${value}'. Must be one of: ${allowed.join(', ')}.`);
-    }
-    return value;
-}
-/**
- * Find the baseline snapshot. The CLI (`code-evolution-lab scan [path]`) writes
- * it to .codeevolution/ in the directory it was run from, i.e. the repo root;
- * older setups may have it next to the scanned path instead.
- */
-function findBaseline(workspace, targetPath) {
-    const candidates = [
-        (0, path_1.join)(workspace, '.codeevolution', 'baseline.json'),
-        (0, path_1.join)(targetPath, '.codeevolution', 'baseline.json'),
-    ];
-    return candidates.find(p => (0, fs_1.existsSync)(p));
-}
-function loadBaseline(path) {
-    try {
-        const parsed = JSON.parse((0, fs_1.readFileSync)(path, 'utf-8'));
-        if (!Array.isArray(parsed?.issueHashes) || !Array.isArray(parsed?.issues)) {
-            throw new Error('missing issueHashes/issues');
-        }
-        return parsed;
-    }
-    catch (err) {
-        core.warning(`Ignoring baseline at ${path}: ${err.message}`);
-        return undefined;
-    }
-}
-/** Create the action's PR comment, or update it if a previous run left one. */
-async function upsertComment(token, prNumber, body) {
-    const { context } = github;
-    const octokit = github.getOctokit(token);
-    const comments = await octokit.paginate(octokit.rest.issues.listComments, {
-        ...context.repo,
-        issue_number: prNumber,
-        per_page: 100,
-    });
-    const existing = comments.find(c => c.body?.includes(pr_comment_1.COMMENT_MARKER));
-    if (existing) {
-        await octokit.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
-        core.info('PR comment updated');
-    }
-    else {
-        await octokit.rest.issues.createComment({ ...context.repo, issue_number: prNumber, body });
-        core.info('PR comment posted');
-    }
-}
-async function run() {
-    try {
-        const inputPath = core.getInput('path') || '.';
-        const severity = readChoice('severity', 'medium', SEVERITIES);
-        const failOn = readChoice('fail-on', 'critical', [...SEVERITIES, 'none']);
-        const useBaseline = core.getInput('baseline') === 'true';
-        const postComment = core.getInput('comment') === 'true';
-        const token = core.getInput('github-token') || process.env.GITHUB_TOKEN || '';
-        const workspace = (0, path_1.resolve)(process.env.GITHUB_WORKSPACE || '.');
-        const targetPath = (0, path_1.resolve)(inputPath);
-        if (!(0, fs_1.existsSync)(targetPath) || !(0, fs_1.statSync)(targetPath).isDirectory()) {
-            throw new Error(`'path' input '${inputPath}' is not a directory (resolved to ${targetPath}).`);
-        }
-        const outputDir = (0, path_1.join)(targetPath, '.codeevolution');
-        // Issue paths are relative to targetPath; PR file paths are relative to
-        // the repo root. This prefix maps one onto the other.
-        const rel = (0, path_1.relative)(workspace, targetPath).replace(/\\/g, '/');
-        const scanPrefix = rel.startsWith('..') || (0, path_1.isAbsolute)(rel) ? '' : rel;
-        core.info(`Scanning: ${targetPath}`);
-        core.info(`Min severity: ${severity}`);
-        const registry = new core_engine_1.RuleRegistry();
-        registry.registerAll((0, core_engine_1.getAllRules)());
-        const report = (0, core_engine_1.analyzeDirectory)({ targetPath, minSeverity: severity }, registry);
-        // Write output files
-        (0, core_engine_1.writeJsonReport)(report, outputDir);
-        (0, core_engine_1.writeMarkdownReport)(report, outputDir);
-        (0, core_engine_1.writeScoreFile)(report, outputDir);
-        // Set outputs (baseline counts default to 0 so `> 0` checks in workflows work)
-        core.setOutput('issues-found', report.summary.issuesFound);
-        core.setOutput('confidence-score', report.summary.confidenceScore);
-        core.setOutput('new-issues', 0);
-        core.setOutput('resolved-issues', 0);
-        // Baseline comparison (repo-wide — tracks overall drift since the baseline was captured)
-        let diff;
-        const baselinePath = useBaseline ? findBaseline(workspace, targetPath) : undefined;
-        const baseline = baselinePath ? loadBaseline(baselinePath) : undefined;
-        if (baseline) {
-            diff = (0, core_engine_1.compareBaseline)(baseline, report);
-            core.setOutput('new-issues', diff.newIssues.length);
-            core.setOutput('resolved-issues', diff.resolvedIssues.length);
-            core.info(`Baseline ${(0, path_1.relative)(workspace, baselinePath)}: +${diff.newIssues.length} new, -${diff.resolvedIssues.length} resolved`);
-        }
-        // Scope everything PR-facing (comment + fail check) to the files this PR
-        // actually changed, so a pre-existing issue elsewhere in the repo can't
-        // fail a PR that never touched it, and the comment's summary table always
-        // matches its itemized lists.
-        let filteredReport = report;
-        let prDiff = diff;
-        const pr = github.context.payload.pull_request;
-        if (pr) {
-            if (!token) {
-                core.warning('No github-token available: the fail check covers the whole repo, not just this PR\'s changed files.');
-            }
-            else {
-                try {
-                    const changedFiles = await (0, diff_filter_1.getChangedFiles)(github.context, token);
-                    filteredReport = (0, diff_filter_1.filterReportByFiles)(report, changedFiles, scanPrefix);
-                    if (diff) {
-                        prDiff = {
-                            ...diff,
-                            newIssues: (0, diff_filter_1.filterIssuesByFiles)(diff.newIssues, changedFiles, scanPrefix),
-                            resolvedIssues: (0, diff_filter_1.filterIssuesByFiles)(diff.resolvedIssues, changedFiles, scanPrefix),
-                        };
-                    }
-                }
-                catch (err) {
-                    core.warning(`Could not filter by changed files: ${err.message}`);
-                }
-            }
-        }
-        // Post PR comment. A failure here (e.g. read-only token on a fork PR)
-        // must not change the check result.
-        if (postComment && pr && token) {
-            try {
-                await upsertComment(token, pr.number, (0, pr_comment_1.formatPrComment)(filteredReport, prDiff));
-            }
-            catch (err) {
-                core.warning(`Could not post PR comment: ${err.message}`);
-            }
-        }
-        // Log summary
-        core.info(`Issues: ${report.summary.issuesFound}`);
-        core.info(`Score: ${report.summary.confidenceScore}/100`);
-        // Fail check if threshold exceeded — scoped to the PR's changed files on
-        // PR runs (filteredReport === report on push/schedule runs, where there's
-        // no "changed files" concept to scope to).
-        if (failOn !== 'none') {
-            const failOrder = SEVERITY_ORDER[failOn];
-            const hasFailure = filteredReport.issues.some(i => SEVERITY_ORDER[i.severity] <= failOrder);
-            if (hasFailure) {
-                core.setFailed(`Issues found at severity '${failOn}' or above.`);
-            }
-        }
-    }
-    catch (error) {
-        core.setFailed(error.message);
-    }
-}
-run();
-//# sourceMappingURL=index.js.map
-
-/***/ }),
-
-/***/ 2327:
-/***/ ((__unused_webpack_module, exports) => {
-
-"use strict";
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.COMMENT_MARKER = void 0;
-exports.formatPrComment = formatPrComment;
-function severityIcon(s) {
-    switch (s) {
-        case 'critical': return '🔴';
-        case 'high': return '🟠';
-        case 'medium': return '🟡';
-        default: return '🟢';
-    }
-}
-function issueRow(issue) {
-    let row = `${severityIcon(issue.severity)} **[${issue.rule}]** \`${issue.file}:${issue.line}\`\n`;
-    row += `> ${issue.description}\n`;
-    if (issue.studyReference) {
-        row += `> *${issue.studyReference}`;
-        if (issue.empiricalSpeedup)
-            row += ` — ${issue.empiricalSpeedup}`;
-        row += `*\n`;
-    }
-    return row;
-}
-/** Hidden marker used to find and update this action's comment on re-runs. */
-exports.COMMENT_MARKER = '<!-- code-evolution-diagnostics -->';
-function formatPrComment(report, diff) {
-    let md = `${exports.COMMENT_MARKER}\n## Code Evolution Diagnostics\n\n`;
-    // Summary table
-    const cats = ['n1', 'loop', 'memory', 'payload', 'index', 'blocking-io', 'redos', 'bundle', 'dom', 'caching', 'resource'];
-    if (diff) {
-        md += `| Category | New | Resolved | Total |\n|----------|-----|----------|-------|\n`;
-        for (const cat of cats) {
-            const total = report.summary.byCategory[cat];
-            const newCount = diff.newIssues.filter(i => i.category === cat).length;
-            const resolvedCount = diff.resolvedIssues.filter(i => i.category === cat).length;
-            if (total > 0 || newCount > 0 || resolvedCount > 0) {
-                md += `| ${cat} | ${newCount > 0 ? `+${newCount}` : '0'} | ${resolvedCount > 0 ? `-${resolvedCount}` : '0'} | ${total} |\n`;
-            }
-        }
-    }
-    else {
-        md += `| Category | Issues |\n|----------|--------|\n`;
-        for (const cat of cats) {
-            const count = report.summary.byCategory[cat];
-            if (count > 0)
-                md += `| ${cat} | ${count} |\n`;
-        }
-    }
-    // New issues (if baseline comparison available)
-    if (diff && diff.newIssues.length > 0) {
-        md += `\n### New Issues in This PR\n\n`;
-        for (const issue of diff.newIssues.slice(0, 10)) {
-            md += issueRow(issue) + '\n';
-        }
-        if (diff.newIssues.length > 10) {
-            md += `*... and ${diff.newIssues.length - 10} more new issues*\n\n`;
-        }
-    }
-    else if (!diff && report.issues.length > 0) {
-        md += `\n### Top Issues\n\n`;
-        for (const issue of report.issues.slice(0, 10)) {
-            md += issueRow(issue) + '\n';
-        }
-        if (report.issues.length > 10) {
-            md += `*... and ${report.issues.length - 10} more issues (see .codeevolution/hotspots.md)*\n\n`;
-        }
-    }
-    // Resolved
-    if (diff && diff.resolvedIssues.length > 0) {
-        md += `### Resolved Issues\n\n`;
-        for (const issue of diff.resolvedIssues.slice(0, 5)) {
-            md += `✅ ~~${issue.rule}~~ \`${issue.file}:${issue.line}\`\n`;
-        }
-        if (diff.resolvedIssues.length > 5) {
-            md += `*... and ${diff.resolvedIssues.length - 5} more resolved*\n`;
-        }
-        md += '\n';
-    }
-    // Score
-    md += `**Score: ${report.summary.confidenceScore}/100**`;
-    if (diff) {
-        const arrow = diff.scoreDelta >= 0 ? '📈' : '📉';
-        md += ` ${arrow} (was ${diff.previousScore} — ${diff.scoreDelta >= 0 ? '+' : ''}${diff.scoreDelta})`;
-    }
-    md += '\n\n';
-    md += `---\n*Powered by [Code Evolution Lab](https://codeevolutionlab.com) — Evolution-Aware Static Analysis*\n`;
-    return md;
-}
-//# sourceMappingURL=pr-comment.js.map
 
 /***/ }),
 
@@ -85496,7 +85496,7 @@ module.exports = parseParams
 
 /***/ }),
 
-/***/ 3361:
+/***/ 7394:
 /***/ ((module) => {
 
 "use strict";

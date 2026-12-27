@@ -1,6 +1,6 @@
 {
   "name": "code-evolution-lab",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "description": "Evolution-Aware Static Analysis — empirical software diagnostics as code",
   "repository": {
     "type": "git",

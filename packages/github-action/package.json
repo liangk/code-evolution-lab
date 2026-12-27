@@ -1,6 +1,6 @@
 {
   "name": "code-evolution-action",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "description": "GitHub Action — detect performance anti-patterns with empirical evidence on every PR",
   "main": "dist/index.js",
   "scripts": {

@@ -7,6 +7,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-27
+
 The resource rules were recalibrated against the 359 repositories of the
 Resource Leaks study (Study 06's corpus, rescanned at the same commits), and
 are now **experimental and off by default**. Checked by hand, almost nothing
