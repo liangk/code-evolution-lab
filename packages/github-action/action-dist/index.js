@@ -3692,66 +3692,557 @@ exports.loopRules = [
 
 /***/ }),
 
-/***/ 8081:
+/***/ 6413:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+/**
+ * Rewrites for the memory rules.
+ *
+ * A leak is often fixed in two places (where the listener is added and where it
+ * should be removed), so a fix here is a set of edits inside one construct: the
+ * effect, the method or the statement that covers them all. `codeBefore` is that
+ * construct as written, `codeAfter` the same with the edits applied: paste one
+ * over the other and the finding is gone. `withFixes` proves that for each fix by
+ * running the rules on the edited file, and drops the ones that do not pass.
+ *
+ * Where a fix does not fit in one construct (a handler bound twice in two methods,
+ * an import that is missing), it gives a note that says what to change, and no code.
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.withFixes = withFixes;
+const parser_1 = __nccwpck_require__(1755);
+const blocking_io_generator_1 = __nccwpck_require__(535);
+const memory_model_1 = __nccwpck_require__(9587);
+const note = (text) => ({ note: text });
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+const isBlock = (n) => n?.type === 'BlockStatement' || n?.type === 'Program';
+const isAsync = (fn) => !!fn.async || !!fn.generator;
+function functionOf(m, n) {
+    for (const p of m.ancestors(n))
+        if ((0, memory_model_1.isFn)(p))
+            return p;
+    return null;
+}
+/** The statement around `n` that stands directly in `block`. */
+function statementIn(m, n, block) {
+    for (let c = n, p = m.up(n); p; c = p, p = m.up(p))
+        if (p === block)
+            return c;
+    return null;
+}
+function statementOf(m, n) {
+    let c = n;
+    for (const p of m.ancestors(n)) {
+        if (isBlock(p) || p.type === 'SwitchCase')
+            return c;
+        c = p;
+    }
+    return c;
+}
+/** The whole construct a reader would replace: an effect call, a method, a function. */
+function construct(m, n) {
+    const fn = functionOf(m, n);
+    if (!fn)
+        return statementOf(m, n);
+    const up = m.up(fn);
+    if ((0, memory_model_1.isCall)(up) && up.arguments[0] === fn)
+        return statementOf(m, up);
+    // The cleanup returned from an effect: the effect.
+    if (up?.type === 'ReturnStatement')
+        return construct(m, up);
+    if (/Method$/.test(fn.type) || fn.type === 'FunctionDeclaration')
+        return fn;
+    return statementOf(m, n);
+}
+const lineCount = (m, n) => m.code.slice(n.start, n.end).split('\n').length;
+function indentAt(m, pos) {
+    const line = m.code.slice(m.code.lastIndexOf('\n', pos - 1) + 1, pos);
+    return /^[ \t]*/.exec(line)[0];
+}
+/** Names declared inside `scope` but outside `except`. */
+function declaredIn(scope, except) {
+    const out = new Set();
+    const add = (p) => { if (p)
+        (0, memory_model_1.walk)(p, (x) => { if (x.type === 'Identifier')
+            out.add(x.name); }); };
+    const visit = (n) => {
+        if (n === except)
+            return;
+        if (n.type === 'VariableDeclarator')
+            add(n.id);
+        if ((0, memory_model_1.isFn)(n)) {
+            n.params.forEach(add);
+            if (n.id)
+                add(n.id);
+        }
+        if (n.type === 'CatchClause')
+            add(n.param);
+        for (const k of Object.keys(n)) {
+            if (k === 'loc' || /omments$/.test(k))
+                continue;
+            const c = n[k];
+            if (Array.isArray(c))
+                c.forEach((x) => { if (x && typeof x.type === 'string')
+                    visit(x); });
+            else if (c && typeof c.type === 'string')
+                visit(c);
+        }
+    };
+    visit(scope);
+    return out;
+}
+function mentions(n, names) {
+    let hit = false;
+    (0, memory_model_1.walk)(n, (x) => { if (x.type === 'Identifier' && names.has(x.name))
+        hit = true; });
+    return hit;
+}
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+/** Events whose handler would lose its parameter type when it is given a name. */
+const DOCUMENT_EVENTS = new Set(['visibilitychange', 'fullscreenchange', 'selectionchange', 'pointerlockchange', 'readystatechange', 'DOMContentLoaded']);
+const TYPED_EVENTS = /^(abort|blur|focus(in|out)?|change|input|submit|click|dblclick|auxclick|contextmenu|copy|cut|paste|wheel|scroll|resize|load|error|key(down|up|press)|mouse\w+|pointer(cancel|down|enter|leave|move|out|over|up)|touch\w+|drag\w*|drop|transition\w+|animation\w+|message|storage|online|offline|popstate|hashchange|beforeunload|unload|pagehide|pageshow)$/;
+/** Does the file end its statements with semicolons? */
+function semicolons(m) {
+    const ends = m.code.match(/;[ \t]*\r?$/gm)?.length ?? 0;
+    return ends > m.code.split('\n').length / 10;
+}
+/** `const name = handler;`, written to stand before the statement `at`. */
+function hoist(m, name, handler, event, target, at) {
+    const from = indentAt(m, handler.start);
+    const to = indentAt(m, at.start);
+    const extra = from.startsWith(to) ? from.slice(to.length) : '';
+    const text = typedHandler(m, handler, event, target).split('\n').map((l, i) => (i && extra && l.startsWith(to + extra) ? to + l.slice(from.length) : l)).join('\n');
+    return { start: at.start, end: at.start, text: `const ${name} = ${text}${semicolons(m) ? ';' : ''}\n${to}` };
+}
+const WINDOW_EVENTS = /^(message|storage|online|offline|popstate|hashchange|beforeunload|unload|pagehide|pageshow)$/;
+function typedHandler(m, handler, event, target) {
+    const text = m.code.slice(handler.start, handler.end);
+    const p = handler.params?.[0];
+    if (!/\.tsx?$/.test(m.file) || !(0, memory_model_1.isFn)(handler) || handler.params.length !== 1 || p.type !== 'Identifier' || p.typeAnnotation)
+        return text;
+    const onDocument = /(^|\.)document$/.test(target);
+    const onWindow = /^(window|globalThis|self)$/.test(target);
+    const map = event && WINDOW_EVENTS.test(event) && !onWindow ? null
+        : event && DOCUMENT_EVENTS.has(event) && onDocument ? 'DocumentEventMap'
+            : event && TYPED_EVENTS.test(event) ? (onDocument ? 'DocumentEventMap' : onWindow ? 'WindowEventMap' : 'HTMLElementEventMap') : null;
+    const type = map ? `${map}['${event}']` : 'Event';
+    const at = p.start - handler.start, end = p.end - handler.start;
+    const wrapped = text.slice(0, at).includes('(');
+    return `${text.slice(0, at)}${wrapped ? '' : '('}${p.name}: ${type}${wrapped ? '' : ')'}${text.slice(end)}`;
+}
+function freshName(m, ...wanted) {
+    return wanted.find((n) => !m.names.has(n)) ?? null;
+}
+function handlerName(m, event) {
+    const words = (event ?? 'event').replace(/^(mouse|key|pointer|touch|before|after|app|page|hash|pop|visibility|fullscreen|selection|context|focus|drag|transition|animation)(?=[a-z])/, '$1-');
+    const base = words.replace(/[^A-Za-z0-9]+(\w)?/g, (_, c) => (c ?? '').toUpperCase()).replace(/^\w/, (c) => c.toUpperCase());
+    return freshName(m, `on${base}`, `handle${base}`, `on${base}Event`);
+}
+/** The third argument of a removal: only the capture flag matters to it. */
+const removalOptions = (m, opt) => (opt && (0, memory_model_1.capture)(opt) ? `, ${m.text(opt)}` : '');
+const receiver = (m, call) => { const c = (0, memory_model_1.bare)(call.callee); return (0, memory_model_1.isMember)(c) ? m.text(c.object) + '.' : ''; };
+/**
+ * Can a cleanup be added to this effect, so that it runs whenever the registration
+ * was made? Not when the callback returns early after it, or returns something that
+ * is not a function written here.
+ */
+function effectTakesCleanup(m, fn, made) {
+    if (fn.body.type !== 'BlockStatement' || isAsync(fn) || functionOf(m, made) !== fn)
+        return false;
+    const last = fn.body.body[fn.body.body.length - 1];
+    let ok = true;
+    (0, memory_model_1.walk)(fn.body, (n) => {
+        if (n.type !== 'ReturnStatement' || functionOf(m, n) !== fn)
+            return;
+        if (n === last) {
+            if (n.argument && !(0, memory_model_1.isFn)(n.argument))
+                ok = false;
+            if (!n.argument)
+                ok = false;
+        }
+        else if (n.argument || n.start > made.start)
+            ok = false;
+    });
+    return ok && !(last?.type === 'ReturnStatement' && isAsync(last.argument));
+}
+// ---------------------------------------------------------------------------
+// Listeners
+// ---------------------------------------------------------------------------
+function planListener(m, s) {
+    const add = s.node;
+    const target = (0, memory_model_1.listenerTarget)(m, add);
+    const [eventArg, handler, opt] = add.arguments;
+    const event = (0, memory_model_1.literal)(eventArg);
+    const label = event ? `'${event}'` : m.text(eventArg);
+    const sameEvent = (c) => m.text(c.arguments[0]) === m.text(eventArg) || (event !== null && (0, memory_model_1.literal)(c.arguments[0]) === event);
+    if (s.removal === 'other-capture' || s.removal === 'other-function') {
+        const removals = m.calls.filter((c) => (0, memory_model_1.calleeName)(c) === 'removeEventListener' && c.arguments.length > 1 && sameEvent(c) && (0, memory_model_1.listenerTarget)(m, c) === target && (0, memory_model_1.sameIntent)(m, handler, c.arguments[1]));
+        const [gone] = removals;
+        if (!gone || removals.length > 1)
+            return note(`Pass the same function and the same capture option to addEventListener and to every removeEventListener for ${label}.`);
+        const [, h] = gone.arguments;
+        if (s.removal === 'other-capture') {
+            const whole = construct(m, gone);
+            // Removed by an update or a click, not at unmount: right, but not the whole story.
+            const cls = m.owner(gone);
+            const open = cls?.kind === 'class' && (0, memory_model_1.componentKind)(cls.node) && !m.teardownBodies(cls.node).some((b) => m.inside(gone, b));
+            const more = open ? ' This removal does not run at unmount, so call it from the unmount method as well.' : '';
+            return {
+                cover: lineCount(m, whole) <= 80 ? whole : statementOf(m, gone),
+                edits: [{ start: h.end, end: gone.end, text: `${removalOptions(m, opt)})` }],
+                what: opt && (0, memory_model_1.capture)(opt)
+                    ? `Give removeEventListener the capture option that addEventListener has (${m.text(opt)}).${more}`
+                    : 'Drop the capture option from removeEventListener, since addEventListener does not have it.' + more,
+            };
+        }
+        // Both in one block: name the function once, use it twice.
+        let block = null;
+        for (const p of m.ancestors(add))
+            if (isBlock(p) && m.inside(gone, p)) {
+                block = p;
+                break;
+            }
+        const name = handlerName(m, event);
+        if (block && block.type !== 'Program' && name) {
+            const at = statementIn(m, add, block);
+            if (!mentions(handler, declaredIn(at, handler)) && at.start < gone.start) {
+                return {
+                    cover: construct(m, add),
+                    edits: [
+                        hoist(m, name, handler, event, target, at),
+                        { start: handler.start, end: handler.end, text: name },
+                        { start: h.start, end: gone.end, text: `${name}${removalOptions(m, opt)})` },
+                    ],
+                    what: `Keep the handler in one constant, ${name}, and pass it to both calls.`,
+                };
+            }
+        }
+        const method = [handler, h].map((x) => ((0, memory_model_1.isCall)(x) && (0, memory_model_1.calleeName)(x) === 'bind' ? (0, memory_model_1.pathText)((0, memory_model_1.bare)(x.callee).object) : (0, memory_model_1.pathText)(x))).find((x) => x.startsWith('this.'));
+        return note(method
+            ? `bind ${method} once, by making it an arrow-function field or with ${method} = ${method}.bind(this) in the constructor, and pass ${method} itself to both addEventListener and removeEventListener for ${label}.`
+            : `keep the ${label} handler where both functions can reach it (a field, or a WeakMap keyed by the element), and pass that one reference to both calls.`);
+    }
+    const o = s.owner;
+    const inline = (0, memory_model_1.isNewFunction)(handler) || !(0, memory_model_1.pathText)(handler);
+    if (o.kind === 'effect') {
+        const effect = m.up(o.node);
+        const cover = statementOf(m, effect);
+        // The cleanup is there and gets one word wrong.
+        for (const c of m.calls) {
+            if (c === add || c.arguments.length < 2 || !m.inside(c, o.node) || !sameEvent(c) || inline || m.text(c.arguments[1]) !== m.text(handler))
+                continue;
+            const callee = (0, memory_model_1.bare)(c.callee);
+            if (!(0, memory_model_1.isMember)(callee))
+                continue;
+            if ((0, memory_model_1.calleeName)(c) === 'addEventListener' && (0, memory_model_1.listenerTarget)(m, c) === target && functionOf(m, c) !== o.node) {
+                return { cover, edits: [{ start: callee.property.start, end: callee.property.end, text: 'removeEventListener' }], what: 'The cleanup calls addEventListener again; it should call removeEventListener.' };
+            }
+            if ((0, memory_model_1.calleeName)(c) === 'removeEventListener' && memory_model_1.GLOBAL_TARGET.test((0, memory_model_1.listenerTarget)(m, c)) && (0, memory_model_1.listenerTarget)(m, c) !== target) {
+                return { cover, edits: [{ start: callee.object.start, end: callee.object.end, text: receiver(m, add).slice(0, -1) || 'window' }], what: `Remove the listener from ${target}, where it was added.` };
+            }
+        }
+        // Copied and pasted: the cleanup adds this handler, under another event.
+        const inCleanup = (c) => m.up(functionOf(m, c))?.type === 'ReturnStatement';
+        const twin = inline ? null : m.calls.find((c) => c !== add && (0, memory_model_1.calleeName)(c) === 'addEventListener' && m.inside(c, o.node) && inCleanup(c) !== inCleanup(add) && m.text(c.arguments[1]) === m.text(handler) && (0, memory_model_1.listenerTarget)(m, c) === target && !sameEvent(c));
+        if (twin && (0, memory_model_1.isMember)((0, memory_model_1.bare)(add.callee)) && (0, memory_model_1.isMember)((0, memory_model_1.bare)(twin.callee))) {
+            const [made, wrong] = inCleanup(add) ? [twin, add] : [add, twin];
+            const callee = (0, memory_model_1.bare)(wrong.callee);
+            return {
+                cover,
+                edits: [{ start: callee.property.start, end: callee.property.end, text: 'removeEventListener' }, { start: wrong.arguments[0].start, end: wrong.arguments[0].end, text: m.text(made.arguments[0]) }],
+                what: 'The cleanup calls addEventListener again; it should call removeEventListener.',
+            };
+        }
+        if (!effectTakesCleanup(m, o.node, add))
+            return note(`return a cleanup from the effect that removes the ${label} listener on every path that adds it. An AbortController fits here: pass { signal: controller.signal } to addEventListener, and call controller.abort() in the cleanup.`);
+        const at = statementIn(m, add, o.node.body);
+        // A type error silenced where it is added is there where it is removed, too.
+        const quiet = (statementOf(m, add).leadingComments ?? []).map((c) => c.value.trim()).filter((c) => /^@ts-(ignore|expect-error)/.test(c)).slice(-1).map((c) => `// ${c}\n`).join('');
+        const remove = (h) => `${quiet}${receiver(m, add)}removeEventListener(${m.text(eventArg)}, ${h}${removalOptions(m, opt)});`;
+        if (!inline) {
+            const root = (0, memory_model_1.pathText)(handler).split('.')[0];
+            if (root !== 'this' && at !== statementOf(m, add) && declaredIn(at, handler).has(root))
+                return note(`declare ${root} at the top of the effect, and return a cleanup that removes it from ${target}.`);
+            return { cover, edits: [], cleanup: { fn: o.node, line: remove(m.text(handler)) }, what: `Return a cleanup that removes the ${label} listener.` };
+        }
+        const name = handlerName(m, event);
+        if (!name || mentions(handler, declaredIn(at, handler)))
+            return note(`give the ${label} handler a name at the top of the effect, and return a cleanup that removes it from ${target}.`);
+        return {
+            cover,
+            edits: [
+                hoist(m, name, handler, event, target, at),
+                { start: handler.start, end: handler.end, text: name },
+            ],
+            cleanup: { fn: o.node, line: remove(name) },
+            what: `Give the ${label} handler a name and return a cleanup that removes it.`,
+        };
+    }
+    const line = `${receiver(m, add)}removeEventListener(${m.text(eventArg)}, ${m.text(handler)}${removalOptions(m, opt)});`;
+    return atTeardown(m, s, inline ? null : (0, memory_model_1.pathText)(handler), line, `the ${label} listener on ${target}`, 'keep its handler under a name');
+}
+// ---------------------------------------------------------------------------
+// Teardown of a class, an options object or a composable
+// ---------------------------------------------------------------------------
+/** Put `line` where the component is torn down; `kept` is the name it depends on. */
+function atTeardown(m, s, kept, line, thing, keep) {
+    const o = s.owner;
+    const verb = s.kind === 'listener' ? 'remove' : s.kind === 'interval' ? 'clear' : 'disconnect';
+    const cap = verb[0].toUpperCase() + verb.slice(1);
+    if (o.kind === 'hook') {
+        const hook = ['onUnmounted', 'onBeforeUnmount'].find((h) => m.bound.has(h));
+        const cb = o.node;
+        const local = kept ? declaredIn(cb, null).has(kept.split('.')[0]) : true;
+        if (!memory_model_1.VUE_MOUNT.has(o.name) || !hook || !kept || local)
+            return note(`${kept && !local ? '' : `${keep} outside ${o.name}, and `}call onUnmounted (imported from 'vue') next to ${o.name} to ${verb} ${thing}.`);
+        const st = statementOf(m, m.up(cb));
+        const ind = indentAt(m, st.start);
+        return { cover: st, edits: [{ start: st.end, end: st.end, text: `\n\n${ind}${hook}(() => {\n${ind}${unit(m)}${line}\n${ind}});` }], what: `${cap} ${thing} in ${hook}.` };
+    }
+    const members = o.node.type === 'ObjectExpression' ? o.node.properties : o.node.body.body;
+    const fnOf = (x) => ((0, memory_model_1.isFn)(x) ? x : (0, memory_model_1.isFn)(x.value) ? x.value : null);
+    const existing = members.find((x) => memory_model_1.TEARDOWN.has((0, memory_model_1.keyName)(x)) && fnOf(x)?.body?.type === 'BlockStatement' && !x.static);
+    const superClass = (0, memory_model_1.pathText)(o.node.superClass);
+    const own = o.kind === 'class' && (0, memory_model_1.componentKind)(o.node) === 'angular' && m.code.includes('@angular/core') ? 'ngOnDestroy' : /@stencil\/core|stencil-public-runtime/.test(m.code) ? 'disconnectedCallback' : /^((React|Preact)\.)?(Pure)?Component$/.test(superClass) ? 'componentWillUnmount' : null;
+    const where = existing ? (0, memory_model_1.keyName)(existing) : own ?? 'the method that runs at unmount';
+    // `this` has to be the component, both here and where the registration is made.
+    let plain = false;
+    for (const p of m.ancestors(s.node)) {
+        if (p === o.node)
+            break;
+        if (p.type === 'FunctionExpression' && !members.some((x) => x.value === p))
+            plain = true;
+    }
+    if (!kept?.startsWith('this.') || plain)
+        return note(`${keep} (a field of the component), and in ${where} ${verb} ${thing}.`);
+    if (existing) {
+        const body = fnOf(existing).body;
+        const first = body.body[0];
+        const ind = first ? indentAt(m, first.start) : indentAt(m, existing.start) + unit(m);
+        return { cover: existing, edits: [{ start: body.start + 1, end: body.start + 1, text: `\n${ind}${line}${first ? '' : `\n${indentAt(m, existing.start)}`}` }], what: `${cap} ${thing} in ${(0, memory_model_1.keyName)(existing)}.` };
+    }
+    const method = members.find((x) => m.inside(s.node, x));
+    if (!own || !method)
+        return note(`in ${where}, ${verb} ${thing}: ${line}`);
+    const ind = indentAt(m, method.start);
+    return {
+        cover: method,
+        edits: [{ start: method.end, end: method.end, text: `\n\n${ind}${own}() {\n${ind}${unit(m)}${line}\n${ind}}` }],
+        what: `Add ${own}, and ${verb} ${thing} there.`,
+    };
+}
+/** One level of indentation, as the file has it. */
+function unit(m) {
+    if ((m.code.match(/\n\t/g)?.length ?? 0) > (m.code.match(/\n {2}/g)?.length ?? 0))
+        return '\t';
+    const depths = [...m.code.matchAll(/\n( +)\S/g)].map((d) => d[1].length).filter((n) => n > 1);
+    return ' '.repeat(Math.min(4, Math.max(2, Math.min(...depths, 4))));
+}
+// ---------------------------------------------------------------------------
+// Intervals, observers, subscriptions
+// ---------------------------------------------------------------------------
+function planInterval(m, s) {
+    const o = s.owner;
+    const clear = `${receiver(m, s.node)}clearInterval`;
+    if (o.kind === 'effect') {
+        const st = statementIn(m, s.node, o.node.body);
+        const direct = st && (st === statementOf(m, s.node)) && effectTakesCleanup(m, o.node, s.node);
+        const name = s.name ?? freshName(m, 'timer', 'intervalId', 'intervalTimer');
+        if (!direct || !name)
+            return note('keep the id of the interval at the top of the effect, and return a cleanup that calls clearInterval with it.');
+        return {
+            cover: statementOf(m, m.up(o.node)),
+            edits: s.name ? [] : [{ start: st.start, end: st.start, text: `const ${name} = ` }],
+            cleanup: { fn: o.node, line: `${clear}(${name});` },
+            what: 'Keep the id of the interval and return a cleanup that clears it.',
+        };
+    }
+    // Started from a timeout: clearing the interval alone leaves the timeout, which starts it again.
+    const fn = o.kind === 'class' || o.kind === 'options' ? [...m.ancestors(s.node)].filter(memory_model_1.isFn).pop() : null;
+    const delayed = fn && m.calls.some((c) => (0, memory_model_1.calleeName)(c) === 'setTimeout' && m.inside(c, fn));
+    if (delayed)
+        return note('keep the ids of both the interval and the setTimeout that starts it, and clear both when the component is unmounted. Clearing only the interval is not enough: a pending timeout would start it again.');
+    return atTeardown(m, s, s.name ?? null, `if (${s.name}) ${clear}(${s.name});`, 'the interval', 'keep the id of the interval');
+}
+function planObserver(m, s) {
+    const o = s.owner;
+    if (o.kind === 'effect' && s.name && effectTakesCleanup(m, o.node, s.node) && statementIn(m, s.node, o.node.body) === statementOf(m, s.node)) {
+        return { cover: statementOf(m, m.up(o.node)), edits: [], cleanup: { fn: o.node, line: `${s.name}.disconnect();` }, what: 'Return a cleanup that disconnects the observer.' };
+    }
+    if (o.kind === 'effect')
+        return note('keep the observer at the top of the effect, and return a cleanup that calls disconnect() on it.');
+    return atTeardown(m, s, s.name ?? null, `${s.name}.disconnect();`, 'the observer', 'keep the observer');
+}
+function planSubscription(m, s) {
+    const cls = s.owner.node;
+    const calls = m.calls.filter((c) => m.inside(c, cls));
+    let op = null;
+    let what = '';
+    if (m.bound.has('untilDestroyed') && (0, memory_model_1.decorator)(cls, new Set(['UntilDestroy']))) {
+        op = 'untilDestroyed(this)';
+        what = 'End it with untilDestroyed(this), as the class does elsewhere.';
+    }
+    if (!op && m.bound.has('takeUntil')) {
+        // A subject the class already completes: takeUntil(this.x), and this.x.next() in ngOnDestroy.
+        const down = m.teardownBodies(cls);
+        const subject = calls.filter((c) => (0, memory_model_1.calleeName)(c) === 'takeUntil').map((c) => (0, memory_model_1.pathText)(c.arguments[0]))
+            .find((x) => x.startsWith('this.') && calls.some((c) => (0, memory_model_1.pathText)(c.callee) === `${x}.next` && down.some((b) => m.inside(c, b))));
+        if (subject) {
+            op = `takeUntil(${subject})`;
+            what = `End it with takeUntil(${subject}), which ngOnDestroy already fires.`;
+        }
+    }
+    if (!op && m.bound.has('takeUntilDestroyed')) {
+        const ref = [...(0, memory_model_1.injected)(cls)].find(([, type]) => type === 'DestroyRef')?.[0];
+        const here = s.owner.method === 'constructor' && functionOf(m, s.node)?.kind === 'constructor';
+        if (here || ref) {
+            op = `takeUntilDestroyed(${here ? '' : `this.${ref}`})`;
+            what = 'End it with takeUntilDestroyed.';
+        }
+    }
+    const source = (0, memory_model_1.bare)(s.node.callee).object;
+    if (!op)
+        return note(`end the subscription with the component. Angular 16 and later: import takeUntilDestroyed from '@angular/core/rxjs-interop', add the field destroyRef = inject(DestroyRef), and put .pipe(takeUntilDestroyed(this.destroyRef)) before .subscribe(). Earlier versions: keep the subscription in a field and unsubscribe in ngOnDestroy.`);
+    const st = statementOf(m, s.node);
+    const piped = (0, memory_model_1.isCall)(source) && (0, memory_model_1.calleeName)(source) === 'pipe' && source.arguments.length ? source.arguments[source.arguments.length - 1] : null;
+    return {
+        cover: lineCount(m, st) <= 40 ? st : source,
+        edits: [piped ? { start: piped.end, end: piped.end, text: `, ${op}` } : { start: source.end, end: source.end, text: `.pipe(${op})` }],
+        what,
+    };
+}
+// ---------------------------------------------------------------------------
+// Applying
+// ---------------------------------------------------------------------------
+/** The edits that add these statements to the cleanup of an effect callback. */
+function cleanupEdits(m, fn, all) {
+    const body = fn.body.body;
+    const last = body[body.length - 1];
+    const ind = indentAt(m, body[0].start);
+    const one = unit(m);
+    const semi = semicolons(m) ? (l) => l : (l) => l.replace(/;$/, '');
+    const lines = all.map(semi).flatMap((l) => l.split('\n'));
+    if (last.type !== 'ReturnStatement') {
+        return [{ start: last.end, end: last.end, text: `\n\n${ind}return () => {\n${lines.map((l) => `${ind}${one}${l}\n`).join('')}${ind}${semi('};')}` }];
+    }
+    const back = last.argument.body;
+    if (back.type === 'BlockStatement') {
+        const end = back.body[back.body.length - 1];
+        const deep = end ? indentAt(m, end.start) : ind + one;
+        const at = end ? end.end : back.start + 1;
+        return [{ start: at, end: at, text: lines.map((l) => `\n${deep}${l}`).join('') + (end || m.code.slice(back.start + 1, back.end - 1).includes('\n') ? '' : `\n${ind}`) }];
+    }
+    const keep = /^(null|undefined)$/.test(m.text(back)) ? [] : [semi(`${m.code.slice(back.start, back.end)};`)];
+    return [{ start: back.start, end: back.end, text: `{\n${[...keep, ...lines].map((l) => `${ind}${one}${l}\n`).join('')}${ind}}` }];
+}
+function apply(code, edits, from = 0, to = code.length) {
+    let out = '';
+    let at = from;
+    for (const e of [...edits].sort((a, b) => a.start - b.start || a.end - b.end)) {
+        out += code.slice(at, e.start) + e.text;
+        at = e.end;
+    }
+    return out + code.slice(at, to);
+}
+const PARSE = { sourceType: 'unambiguous', plugins: ['jsx', 'typescript', 'decorators-legacy'], errorRecovery: true };
+/**
+ * Add `codeBefore` and `codeAfter`, or a refactor note, to each finding.
+ * Findings fixed in the same construct get the same rewrite, which fixes them all.
+ */
+function withFixes(m, sites, detect) {
+    const groups = new Map();
+    for (const s of sites) {
+        let plan;
+        try {
+            plan = s.kind === 'listener' ? planListener(m, s) : s.kind === 'interval' ? planInterval(m, s) : s.kind === 'observer' ? planObserver(m, s) : planSubscription(m, s);
+        }
+        catch {
+            continue;
+        }
+        if ('note' in plan) {
+            s.issue.recommendation = `${blocking_io_generator_1.REFACTOR_PREFIX} ${plan.note}`;
+            continue;
+        }
+        const g = groups.get(plan.cover) ?? { sites: [], fixes: [] };
+        groups.set(plan.cover, g);
+        g.sites.push(s);
+        g.fixes.push(plan);
+    }
+    const crlf = m.code.includes('\r\n');
+    for (const [cover, g] of groups) {
+        const edits = new Map();
+        const cleanup = new Map();
+        for (const f of g.fixes) {
+            f.edits.forEach((e) => edits.set(`${e.start}|${e.end}|${e.text}`, e));
+            if (f.cleanup)
+                (cleanup.get(f.cleanup.fn) ?? cleanup.set(f.cleanup.fn, new Set()).get(f.cleanup.fn)).add(f.cleanup.line);
+        }
+        const all = [...edits.values(), ...[...cleanup].flatMap(([fn, lines]) => cleanupEdits(m, fn, [...lines]))]
+            .map((e) => (crlf ? { ...e, text: e.text.replace(/\r?\n/g, '\r\n') } : e));
+        const sorted = [...all].sort((a, b) => a.start - b.start || a.end - b.end);
+        if (sorted.some((e, i) => i > 0 && e.start < sorted[i - 1].end))
+            continue;
+        if (sorted.some((e) => e.start < cover.start || e.end > cover.end))
+            continue;
+        // Proof: the edited file parses, and every finding of this group is gone.
+        const after = apply(m.code, sorted);
+        let left;
+        try {
+            const ast = (0, parser_1.parse)(after, PARSE);
+            const before = (0, parser_1.parse)(m.code, PARSE);
+            if ((ast.errors?.length ?? 0) > (before.errors?.length ?? 0))
+                continue;
+            left = detect(after, ast);
+        }
+        catch {
+            continue;
+        }
+        if (left.length !== sites.length - g.sites.length)
+            continue;
+        const what = [...new Set(g.fixes.map((f) => f.what))].join(' ');
+        for (const s of g.sites) {
+            s.issue.codeBefore = m.code.slice(cover.start, cover.end);
+            s.issue.codeAfter = apply(m.code, sorted, cover.start, cover.end);
+            s.issue.recommendation = what;
+        }
+    }
+}
+//# sourceMappingURL=memory-fix.js.map
+
+/***/ }),
+
+/***/ 9587:
 /***/ ((__unused_webpack_module, exports) => {
 
 "use strict";
 
 /**
- * Memory leak rules — derived from Study 03, recalibrated in the Memory Leaks
- * story (empirical-study/stories/06-memory-leaks, Stage 2).
- *
- * A missing cleanup is a leak only if three things hold: the registration is not
- * removed on some path, something that outlives its owner holds it, and it is
- * made again and again. Up to 1.6.0 these rules asked only the first, by looking
- * for a cleanup word nearby, and about 92% of what they reported in product code
- * was not a leak. They now report a registration only when all three can be
- * read from the file:
- *
- *   held     a listener or observer on window, document, body or <html>; an
- *            interval; a subscription to a store, the router or a service's
- *            stream. Not: an element the component renders, a one-shot timeout.
- *   repeats  made in an effect, a mount hook, a component class or a custom hook.
- *   removed  a removal counts only if it can remove this registration: the same
- *            event, the same function reference, the same capture flag, and for
- *            an interval one that runs at unmount.
- *
- *   memory/missing-effect-cleanup      in a React effect
- *   memory/missing-lifecycle-cleanup   in a Vue, Angular or class mount hook
- *   memory/missing-event-removal       a listener, elsewhere, or with a removal
- *                                      that cannot work
- *   memory/missing-timer-cleanup       an interval, elsewhere, or cleared only by
- *                                      an event handler
- *   memory/missing-subscription        a subscription in an Angular class
- *   memory/missing-observer-disconnect an observer on document, body or <html>
+ * What the memory rules read from a file: who makes a registration and how often,
+ * what holds it, and whether a removal can remove it. Shared by memory-rules.ts,
+ * which reports, and memory-fix.ts, which rewrites.
  */
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.memoryRules = void 0;
-const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
-// Code that does not run in a product, as in resource-rules.ts. Kept here rather
-// than in the shared walker (decided 2026-12-24): a walker change would move
-// every category's published figures.
-const NOT_PRODUCT_PATH = new RegExp([
-    String.raw `(^|/)(test|tests|__tests__|spec|specs|__fixtures__|fixtures|cypress|e2e|integration-tests|playwright|testing)(/|$)`,
-    String.raw `[._-](test|spec|e2e|stories|story)\.[cm]?[jt]sx?$`,
-    // docs/, docs-ui/, react-examples/, documentation-site/, cubejs-playground/ ...
-    String.raw `(^|/)([\w.]+[-_])*(examples?|samples?|sandbox|playgrounds?|benchmarks?|demos?|showcases?|docs?|documentation|e2e|website|storybook|stories)([-_][\w.-]+)?(/|$)`,
-    String.raw `(^|/)\.storybook/|[.-]example\.[cm]?[jt]sx?$|^templates?/`,
-    String.raw `(^|/)(scripts|bin)(/|$)`,
-    String.raw `^(tools|etc|dev)/`,
-    String.raw `(^|/)(vendors?|third[-_]party|\.yarn)(/|$)|\.min\.[cm]?js$`,
-].join('|'), 'i');
-function looksMinified(content) {
-    let start = 0;
-    while (start < content.length) {
-        const end = content.indexOf('\n', start);
-        const stop = end === -1 ? content.length : end;
-        if (stop - start > 1000)
-            return true;
-        start = stop + 1;
-    }
-    return false;
-}
+exports.ENDS_ITSELF = exports.isNewFunction = exports.literal = exports.GLOBAL_TARGET = exports.FileModel = exports.ROOT_FILE = exports.COMPONENT_DECORATOR = exports.TEARDOWN = exports.VUE_MOUNT = exports.EFFECTS = exports.keyName = exports.isMember = exports.isCall = exports.isFn = void 0;
+exports.walk = walk;
+exports.bare = bare;
+exports.pathText = pathText;
+exports.calleeName = calleeName;
+exports.decorator = decorator;
+exports.componentKind = componentKind;
+exports.listenerTarget = listenerTarget;
+exports.sameIntent = sameIntent;
+exports.capture = capture;
+exports.selfRemoving = selfRemoving;
+exports.listenerRemoval = listenerRemoval;
+exports.chain = chain;
+exports.injected = injected;
+exports.longLivedSource = longLivedSource;
 const SKIP_KEYS = new Set(['loc', 'start', 'end', 'leadingComments', 'trailingComments', 'innerComments', 'extra', 'errors', 'tokens', 'comments']);
 function walk(node, visit, parents) {
     visit(node);
@@ -3773,8 +4264,11 @@ function walk(node, visit, parents) {
     }
 }
 const isFn = (n) => !!n && /^(FunctionDeclaration|FunctionExpression|ArrowFunctionExpression|ObjectMethod|ClassMethod|ClassPrivateMethod)$/.test(n.type);
+exports.isFn = isFn;
 const isCall = (n) => n?.type === 'CallExpression' || n?.type === 'OptionalCallExpression';
+exports.isCall = isCall;
 const isMember = (n) => n?.type === 'MemberExpression' || n?.type === 'OptionalMemberExpression';
+exports.isMember = isMember;
 /** Strip casts, `!`, parentheses and `await`. */
 function bare(n) {
     while (n && /^(TSAsExpression|TSNonNullExpression|TSTypeAssertion|TSSatisfiesExpression|ParenthesizedExpression|AwaitExpression)$/.test(n.type))
@@ -3790,7 +4284,7 @@ function pathText(raw) {
         return n.name;
     if (n.type === 'ThisExpression')
         return 'this';
-    if (isMember(n) && !n.computed) {
+    if ((0, exports.isMember)(n) && !n.computed) {
         const o = pathText(n.object);
         const p = n.property?.name ?? (n.property?.type === 'PrivateName' ? `#${n.property.id?.name}` : '');
         return o && p ? `${o}.${p}` : '';
@@ -3801,23 +4295,24 @@ function calleeName(n) {
     const c = bare(n?.callee);
     if (c?.type === 'Identifier')
         return c.name;
-    return isMember(c) && !c.computed ? c.property?.name ?? '' : '';
+    return (0, exports.isMember)(c) && !c.computed ? c.property?.name ?? '' : '';
 }
 const keyName = (n) => n?.key?.name ?? n?.key?.value ?? n?.key?.id?.name ?? '';
-const EFFECTS = new Set(['useEffect', 'useLayoutEffect', 'useInsertionEffect']);
-const VUE_MOUNT = new Set(['onMounted', 'onBeforeMount', 'onActivated']);
+exports.keyName = keyName;
+exports.EFFECTS = new Set(['useEffect', 'useLayoutEffect', 'useInsertionEffect']);
+exports.VUE_MOUNT = new Set(['onMounted', 'onBeforeMount', 'onActivated']);
 const OPTION_MOUNT = new Set(['mounted', 'created', 'beforeMount', 'activated', 'bind', 'inserted', 'beforeCreate']);
-const TEARDOWN = new Set([
+exports.TEARDOWN = new Set([
     'componentWillUnmount', 'ngOnDestroy', 'disconnectedCallback', 'unmounted', 'beforeUnmount', 'beforeDestroy',
     'destroyed', 'deactivated', 'unbind', 'dispose', 'destroy', 'teardown', 'cleanup', 'onDestroy', 'onUnmount', 'willDestroy',
 ]);
 const COMPONENT_BASE = /(^|\.)\w*(Component|Element)$/;
-const COMPONENT_DECORATOR = new Set(['Component', 'Directive', 'Pipe']);
+exports.COMPONENT_DECORATOR = new Set(['Component', 'Directive', 'Pipe']);
 function decorator(cls, names) {
     return (cls.decorators ?? []).map((d) => d.expression).find((e) => names.has(calleeName(e))) ?? null;
 }
 function componentKind(cls) {
-    if (decorator(cls, COMPONENT_DECORATOR))
+    if (decorator(cls, exports.COMPONENT_DECORATOR))
         return 'angular';
     if (COMPONENT_BASE.test(pathText(cls.superClass)))
         return 'class';
@@ -3825,14 +4320,14 @@ function componentKind(cls) {
     // thrown away, and says so.
     let removes = false;
     for (const k of cls.body.body) {
-        if (isFn(k) && TEARDOWN.has(keyName(k)))
-            walk(k, (c) => { if (isCall(c) && calleeName(c) === 'removeEventListener')
+        if ((0, exports.isFn)(k) && exports.TEARDOWN.has((0, exports.keyName)(k)))
+            walk(k, (c) => { if ((0, exports.isCall)(c) && calleeName(c) === 'removeEventListener')
                 removes = true; });
     }
     return removes ? 'class' : null;
 }
 /** Mounted once for the life of the page: an effect in it runs once. */
-const ROOT_FILE = /(^|\/)(_?app|main|_layout|layout|root|bootstrap|app\.component|_document)\.[cm]?[jt]sx?$/i;
+exports.ROOT_FILE = /(^|\/)(_?app|main|_layout|layout|root|bootstrap|app\.component|_document)\.[cm]?[jt]sx?$/i;
 class FileModel {
     constructor(file, code, ast) {
         this.file = file;
@@ -3847,22 +4342,22 @@ class FileModel {
         this.aliases = new Map();
         this.fields = new Map();
         walk(ast.program ?? ast, (n) => {
-            if (isCall(n))
+            if ((0, exports.isCall)(n))
                 this.calls.push(n);
             else if (n.type === 'NewExpression')
                 this.news.push(n);
             else if (n.type === 'Identifier')
                 this.names.set(n.name, (this.names.get(n.name) ?? 0) + 1);
             if (/^Class(Private|Accessor)?Property$/.test(n.type))
-                this.fields.set(keyName(n), (this.fields.get(keyName(n)) ?? 0) + 1);
+                this.fields.set((0, exports.keyName)(n), (this.fields.get((0, exports.keyName)(n)) ?? 0) + 1);
             if (n.type === 'VariableDeclarator') {
                 this.bind(n.id);
                 // const body = document.body;
                 const to = pathText(n.init);
-                if (n.id.type === 'Identifier' && GLOBAL_TARGET.test(to))
+                if (n.id.type === 'Identifier' && exports.GLOBAL_TARGET.test(to))
                     this.aliases.set(n.id.name, to);
             }
-            else if (isFn(n)) {
+            else if ((0, exports.isFn)(n)) {
                 if (n.id)
                     this.bound.add(n.id.name);
                 n.params.forEach((p) => this.bind(p));
@@ -3912,15 +4407,15 @@ class FileModel {
     /** The innermost thing that is mounted and unmounted around this call. */
     owner(n) {
         for (const p of this.ancestors(n)) {
-            if (isFn(p)) {
+            if ((0, exports.isFn)(p)) {
                 const q = this.up(p);
-                if (isCall(q) && q.arguments[0] === p) {
-                    if (EFFECTS.has(calleeName(q)))
+                if ((0, exports.isCall)(q) && q.arguments[0] === p) {
+                    if (exports.EFFECTS.has(calleeName(q)))
                         return { kind: 'effect', node: p };
-                    if (VUE_MOUNT.has(calleeName(q)))
+                    if (exports.VUE_MOUNT.has(calleeName(q)))
                         return { kind: 'hook', node: p, name: calleeName(q) };
                 }
-                const name = p.id?.name ?? (p.type === 'ObjectMethod' ? keyName(p) : q?.type === 'VariableDeclarator' ? q.id?.name : q?.type === 'ObjectProperty' ? keyName(q) : '');
+                const name = p.id?.name ?? (p.type === 'ObjectMethod' ? (0, exports.keyName)(p) : q?.type === 'VariableDeclarator' ? q.id?.name : q?.type === 'ObjectProperty' ? (0, exports.keyName)(q) : '');
                 const obj = p.type === 'ObjectMethod' ? q : q?.type === 'ObjectProperty' ? this.up(q) : null;
                 if (obj && OPTION_MOUNT.has(name))
                     return { kind: 'options', node: obj, name };
@@ -3931,7 +4426,7 @@ class FileModel {
                 let method = '';
                 for (const m of [n, ...this.ancestors(n)])
                     if (this.up(m) === p.body) {
-                        method = keyName(m);
+                        method = (0, exports.keyName)(m);
                         if (m.static)
                             return null;
                         break;
@@ -3942,7 +4437,7 @@ class FileModel {
         return null;
     }
     inFunction(n) { for (const p of this.ancestors(n))
-        if (isFn(p))
+        if ((0, exports.isFn)(p))
             return true; return false; }
     /**
      * Behind a flag that is set on the way in (`if (!installed) { installed = true; ...`):
@@ -3951,7 +4446,7 @@ class FileModel {
     onlyOnce(n) {
         let fn = null;
         for (const p of this.ancestors(n))
-            if (isFn(p)) {
+            if ((0, exports.isFn)(p)) {
                 fn = p;
                 break;
             }
@@ -3994,33 +4489,33 @@ class FileModel {
     clearedByGlobalListener(clear) {
         const names = [];
         for (const p of this.ancestors(clear)) {
-            if (!isFn(p))
+            if (!(0, exports.isFn)(p))
                 continue;
             const q = this.up(p);
-            names.push(keyName(p) || p.id?.name || (q?.type === 'AssignmentExpression' ? pathText(q.left).split('.').pop() : keyName(q) || q?.id?.name || ''));
+            names.push((0, exports.keyName)(p) || p.id?.name || (q?.type === 'AssignmentExpression' ? pathText(q.left).split('.').pop() : (0, exports.keyName)(q) || q?.id?.name || ''));
         }
-        return this.calls.some((c) => calleeName(c) === 'addEventListener' && GLOBAL_TARGET.test(listenerTarget(this, c)) && names.includes(pathText(c.arguments[1]).split('.').pop() || '-'));
+        return this.calls.some((c) => calleeName(c) === 'addEventListener' && exports.GLOBAL_TARGET.test(listenerTarget(this, c)) && names.includes(pathText(c.arguments[1]).split('.').pop() || '-'));
     }
     /** Methods of a class or options object that run at teardown, and what they call on `this`. */
     teardownBodies(owner) {
         const members = owner.type === 'ObjectExpression' ? owner.properties : owner.body.body;
         const methods = new Map();
-        const add = (m) => { const v = m.value ?? m; if (isFn(v))
-            methods.set(keyName(m), v); };
+        const add = (m) => { const v = m.value ?? m; if ((0, exports.isFn)(v))
+            methods.set((0, exports.keyName)(m), v); };
         for (const m of members) {
             add(m);
-            if (keyName(m) === 'methods' && m.value?.type === 'ObjectExpression')
+            if ((0, exports.keyName)(m) === 'methods' && m.value?.type === 'ObjectExpression')
                 m.value.properties.forEach(add);
         }
         const seen = new Set();
-        const queue = [...methods.keys()].filter((k) => TEARDOWN.has(k));
+        const queue = [...methods.keys()].filter((k) => exports.TEARDOWN.has(k));
         while (queue.length) {
             const k = queue.pop();
             if (seen.has(k))
                 continue;
             seen.add(k);
             walk(methods.get(k), (c) => {
-                const t = isCall(c) ? pathText(c.callee) : '';
+                const t = (0, exports.isCall)(c) ? pathText(c.callee) : '';
                 const m = t.startsWith('this.') ? t.slice(5) : '';
                 if (methods.has(m))
                     queue.push(m);
@@ -4032,9 +4527,9 @@ class FileModel {
             if (!/^(on\w*(Destroy\w*|Unmount\w*|Dispose|Cleanup)|add|push|register\w*|tryOnScopeDispose)$/.test(calleeName(c)) || !this.inside(c, owner))
                 continue;
             for (const a of c.arguments) {
-                if (isFn(a)) {
+                if ((0, exports.isFn)(a)) {
                     bodies.push(a);
-                    walk(a, (x) => { const t = isCall(x) ? pathText(x.callee) : ''; const k = t.startsWith('this.') ? t.slice(5) : ''; if (methods.has(k))
+                    walk(a, (x) => { const t = (0, exports.isCall)(x) ? pathText(x.callee) : ''; const k = t.startsWith('this.') ? t.slice(5) : ''; if (methods.has(k))
                         bodies.push(methods.get(k)); });
                 }
             }
@@ -4042,31 +4537,34 @@ class FileModel {
         return bodies;
     }
 }
+exports.FileModel = FileModel;
 // ---------------------------------------------------------------------------
 // Listeners
 // ---------------------------------------------------------------------------
-const GLOBAL_TARGET = /^((window|globalThis|self)(\.(visualViewport|document|document\.(body|documentElement)))?|document(\.(body|documentElement|defaultView))?)$/;
+exports.GLOBAL_TARGET = /^((window|globalThis|self)(\.(visualViewport|document|document\.(body|documentElement)))?|document(\.(body|documentElement|defaultView))?)$/;
 function listenerTarget(m, call) {
     const c = bare(call.callee);
-    const t = isMember(c) ? pathText(c.object) : 'window';
+    const t = (0, exports.isMember)(c) ? pathText(c.object) : 'window';
     return m.aliases.get(t) ?? t;
 }
 const literal = (n) => (n?.type === 'StringLiteral' ? n.value : n?.type === 'TemplateLiteral' && !n.expressions.length ? n.quasis[0].value.cooked : null);
+exports.literal = literal;
 /** A new function each time it is evaluated: an inline one, `.bind()`, a factory call. */
-const isNewFunction = (n) => isFn(n) || isCall(n);
+const isNewFunction = (n) => (0, exports.isFn)(n) || (0, exports.isCall)(n);
+exports.isNewFunction = isNewFunction;
 /** Is `h` in the removal meant to be `handler`, as far as the text tells? */
 function sameIntent(m, handler, h) {
     if (m.text(handler) === m.text(h))
         return true;
-    const base = (n) => (isCall(n) && calleeName(n) === 'bind' ? pathText(bare(n.callee).object) : pathText(n));
+    const base = (n) => ((0, exports.isCall)(n) && calleeName(n) === 'bind' ? pathText(bare(n.callee).object) : pathText(n));
     const a = base(handler), b = base(h);
     if (a && b)
         return a === b;
-    const [inline, name] = isFn(handler) ? [handler, b] : isFn(h) ? [h, a] : [null, ''];
+    const [inline, name] = (0, exports.isFn)(handler) ? [handler, b] : (0, exports.isFn)(h) ? [h, a] : [null, ''];
     if (!inline || !name)
-        return isFn(handler) && isFn(h);
+        return (0, exports.isFn)(handler) && (0, exports.isFn)(h);
     let called = false; // (e) => this.onMove(e) and this.onMove
-    walk(inline, (c) => { if (isCall(c) && pathText(c.callee).split('.').pop() === name.split('.').pop())
+    walk(inline, (c) => { if ((0, exports.isCall)(c) && pathText(c.callee).split('.').pop() === name.split('.').pop())
         called = true; });
     return called;
 }
@@ -4079,7 +4577,7 @@ function capture(opt) {
     if (opt.type === 'ObjectExpression') {
         if (opt.properties.some((p) => p.type === 'SpreadElement'))
             return null;
-        const c = opt.properties.find((p) => keyName(p) === 'capture');
+        const c = opt.properties.find((p) => (0, exports.keyName)(p) === 'capture');
         return !c ? false : c.value?.type === 'BooleanLiteral' ? c.value.value : null;
     }
     return null;
@@ -4090,19 +4588,22 @@ function selfRemoving(opt) {
         return false;
     if (opt.type !== 'ObjectExpression')
         return true;
-    return opt.properties.some((p) => p.type === 'SpreadElement' || ['once', 'signal'].includes(keyName(p)));
+    return opt.properties.some((p) => p.type === 'SpreadElement' || ['once', 'signal'].includes((0, exports.keyName)(p)));
 }
 function listenerRemoval(m, call, target) {
     const [event, handler, opt] = call.arguments;
-    const name = literal(event);
+    const name = (0, exports.literal)(event);
     let verdict = 'none';
     for (const r of m.calls) {
         if (calleeName(r) !== 'removeEventListener')
             continue;
         const [e, h, o] = r.arguments;
-        const other = literal(e);
+        const other = (0, exports.literal)(e);
         // A named constant (Events.ACTIVATE) with another handler is another listener.
-        if (other === null && isMember(bare(e)) && !bare(e).computed && pathText(h) && pathText(handler) && pathText(h) !== pathText(handler))
+        if (other === null && (0, exports.isMember)(bare(e)) && !bare(e).computed && pathText(h) && pathText(handler) && pathText(h) !== pathText(handler))
+            continue;
+        // Two named constants with different names are two events.
+        if (other === null && name === null && [e, event].every((x) => (0, exports.isMember)(bare(x)) && !bare(x).computed && pathText(x)) && pathText(e) !== pathText(event))
             continue;
         // An event read from a variable or a loop may be this one.
         if (other === null)
@@ -4112,13 +4613,13 @@ function listenerRemoval(m, call, target) {
         if (other !== name)
             continue;
         const on = listenerTarget(m, r);
-        if (on !== target && GLOBAL_TARGET.test(on))
+        if (on !== target && exports.GLOBAL_TARGET.test(on))
             continue;
         if (on !== target)
             return 'works'; // a variable that may hold the target
         if (handler.type === 'FunctionExpression' && handler.id && pathText(h) === handler.id.name)
             return 'works'; // removes itself
-        if (isNewFunction(h) || isNewFunction(handler)) {
+        if ((0, exports.isNewFunction)(h) || (0, exports.isNewFunction)(handler)) {
             if (verdict === 'none' && sameIntent(m, handler, h))
                 verdict = 'other-function';
             continue;
@@ -4139,7 +4640,7 @@ function listenerRemoval(m, call, target) {
 // ---------------------------------------------------------------------------
 // Subscriptions
 // ---------------------------------------------------------------------------
-const ENDS_ITSELF = /^(take|first|last|single|find|takeUntil|takeWhile|takeUntilDestroyed|untilDestroyed|untilComponentDestroyed|takeUntilDestroy|toPromise|elementAt|timeout|bindToLifecycle|\w*[uU]ntil\w*)$/;
+exports.ENDS_ITSELF = /^(take|first|last|single|find|takeUntil|takeWhile|takeUntilDestroyed|untilDestroyed|untilComponentDestroyed|takeUntilDestroy|toPromise|elementAt|timeout|bindToLifecycle|\w*[uU]ntil\w*)$/;
 const LONG_LIVED_TYPE = /(Service|Store|Facade|Router|State|Manager|Query|Bus)$/;
 /** The chain a `.subscribe()` hangs on, from its root, and the operators in it. */
 function chain(call) {
@@ -4147,19 +4648,19 @@ function chain(call) {
     let ends = false;
     let n = bare(bare(call.callee).object);
     for (;;) {
-        if (isCall(n)) {
+        if ((0, exports.isCall)(n)) {
             const name = calleeName(n);
             links.unshift(`${name}()`);
-            if (ENDS_ITSELF.test(name))
+            if (exports.ENDS_ITSELF.test(name))
                 ends = true;
             if (name === 'pipe')
-                walk(n, (c) => { if (isCall(c) && ENDS_ITSELF.test(calleeName(c)))
+                walk(n, (c) => { if ((0, exports.isCall)(c) && exports.ENDS_ITSELF.test(calleeName(c)))
                     ends = true; });
-            if (!isMember(bare(n.callee)))
+            if (!(0, exports.isMember)(bare(n.callee)))
                 return { root: n, links, ends };
             n = bare(bare(n.callee).object);
         }
-        else if (isMember(n)) {
+        else if ((0, exports.isMember)(n)) {
             links.unshift(n.property?.name ?? '');
             n = bare(n.object);
         }
@@ -4181,8 +4682,8 @@ function injected(cls) {
             }
         }
         const v = bare(m.value);
-        if (m.type === 'ClassProperty' && isCall(v) && calleeName(v) === 'inject')
-            out.set(keyName(m), pathText(v.arguments[0]));
+        if (m.type === 'ClassProperty' && (0, exports.isCall)(v) && calleeName(v) === 'inject')
+            out.set((0, exports.keyName)(m), pathText(v.arguments[0]));
     }
     return out;
 }
@@ -4197,7 +4698,7 @@ function longLivedSource(m, call, cls) {
     if (type === undefined || !first)
         return null;
     // Provided by the component itself: it goes with the component.
-    const own = decorator(cls, COMPONENT_DECORATOR)?.arguments?.[0]?.properties?.filter((p) => /providers$/i.test(keyName(p))) ?? [];
+    const own = decorator(cls, exports.COMPONENT_DECORATOR)?.arguments?.[0]?.properties?.filter((p) => /providers$/i.test((0, exports.keyName)(p))) ?? [];
     if (type && own.some((p) => m.text(p).includes(type)))
         return null;
     if (type === 'ActivatedRoute')
@@ -4213,50 +4714,123 @@ function longLivedSource(m, call, cls) {
         return `${type}.${first}`;
     return null;
 }
+//# sourceMappingURL=memory-model.js.map
+
+/***/ }),
+
+/***/ 8081:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+/**
+ * Memory leak rules — derived from Study 03, recalibrated in the Memory Leaks
+ * story (empirical-study/stories/06-memory-leaks, Stage 2).
+ *
+ * A missing cleanup is a leak only if three things hold: the registration is not
+ * removed on some path, something that outlives its owner holds it, and it is
+ * made again and again. Up to 1.6.0 these rules asked only the first, by looking
+ * for a cleanup word nearby, and about 92% of what they reported in product code
+ * was not a leak. They now report a registration only when all three can be
+ * read from the file:
+ *
+ *   held     a listener or observer on window, document, body or <html>; an
+ *            interval; a subscription to a store, the router or a service's
+ *            stream. Not: an element the component renders, a one-shot timeout.
+ *   repeats  made in an effect, a mount hook, a component class or a custom hook.
+ *   removed  a removal counts only if it can remove this registration: the same
+ *            event, the same function reference, the same capture flag, and for
+ *            an interval one that runs at unmount.
+ *
+ *   memory/missing-effect-cleanup      in a React effect
+ *   memory/missing-lifecycle-cleanup   in a Vue, Angular or class mount hook
+ *   memory/missing-event-removal       a listener, elsewhere, or with a removal
+ *                                      that cannot work
+ *   memory/missing-timer-cleanup       an interval, elsewhere, or cleared only by
+ *                                      an event handler
+ *   memory/missing-subscription        a subscription in an Angular class
+ *   memory/missing-observer-disconnect an observer on document, body or <html>
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.memoryRules = void 0;
+const memory_fix_1 = __nccwpck_require__(6413);
+const memory_model_1 = __nccwpck_require__(9587);
+const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
+// Code that does not run in a product, as in resource-rules.ts. Kept here rather
+// than in the shared walker (decided 2026-12-24): a walker change would move
+// every category's published figures.
+const NOT_PRODUCT_PATH = new RegExp([
+    String.raw `(^|/)(test|tests|__tests__|spec|specs|__fixtures__|fixtures|cypress|e2e|integration-tests|playwright|testing)(/|$)`,
+    String.raw `[._-](test|spec|e2e|stories|story)\.[cm]?[jt]sx?$`,
+    // docs/, docs-ui/, react-examples/, documentation-site/, cubejs-playground/ ...
+    String.raw `(^|/)([\w.]+[-_])*(examples?|samples?|sandbox|playgrounds?|benchmarks?|demos?|showcases?|docs?|documentation|e2e|website|storybook|stories)([-_][\w.-]+)?(/|$)`,
+    String.raw `(^|/)\.storybook/|[.-]example\.[cm]?[jt]sx?$|^templates?/`,
+    String.raw `(^|/)(scripts|bin)(/|$)`,
+    String.raw `^(tools|etc|dev)/`,
+    String.raw `(^|/)(vendors?|third[-_]party|\.yarn)(/|$)|\.min\.[cm]?js$`,
+].join('|'), 'i');
+function looksMinified(content) {
+    let start = 0;
+    while (start < content.length) {
+        const end = content.indexOf('\n', start);
+        const stop = end === -1 ? content.length : end;
+        if (stop - start > 1000)
+            return true;
+        start = stop + 1;
+    }
+    return false;
+}
 // ---------------------------------------------------------------------------
 // The detector
 // ---------------------------------------------------------------------------
 const OBSERVERS = new Set(['IntersectionObserver', 'MutationObserver', 'ResizeObserver']);
 function detectMemoryIssues(filePath, content, ast) {
+    return findLeaks(filePath, content, ast, true);
+}
+/** `fix`: work out a rewrite for each finding. Off when a rewrite is being checked. */
+function findLeaks(filePath, content, ast, fix) {
     if (!ast || NOT_PRODUCT_PATH.test(filePath))
         return [];
     if (!/addEventListener|setInterval|\.subscribe\b|(Intersection|Mutation|Resize)Observer/.test(content))
         return [];
     if (looksMinified(content))
         return [];
-    const m = new FileModel(filePath, content, ast);
+    const m = new memory_model_1.FileModel(filePath, content, ast);
     const lines = content.split('\n');
     const issues = [];
-    const rootFile = ROOT_FILE.test(filePath);
-    const report = (rule, severity, node, title, description, recommendation, confidence) => {
+    const sites = [];
+    const rootFile = memory_model_1.ROOT_FILE.test(filePath);
+    const report = (rule, severity, node, title, description, recommendation, confidence, site) => {
         const loc = node.loc?.start;
         if (!loc)
             return;
-        issues.push({
+        const issue = {
             id: '', rule: `memory/${rule}`, category: 'memory', severity, file: filePath, line: loc.line, column: loc.column,
             title, description, snippet: (lines[loc.line - 1] ?? '').trim().slice(0, 120), recommendation, studyReference: 'Study 03', confidence,
-        });
+        };
+        issues.push(issue);
+        sites.push({ issue, node, ...site });
     };
     const ruleFor = (o, otherwise) => (o.kind === 'effect' ? 'missing-effect-cleanup' : o.kind === 'hook' || o.kind === 'options' || /^(componentDidMount|ng\w+|constructor|connectedCallback)$/.test(o.method) ? 'missing-lifecycle-cleanup' : otherwise);
     const where = (o) => (o.kind === 'effect' ? 'every time the effect runs' : 'for every instance mounted');
     // ---- listeners on window, document, body, <html> ----
     const added = new Map();
     for (const call of m.calls) {
-        if (calleeName(call) !== 'addEventListener' || call.arguments.length < 2)
+        if ((0, memory_model_1.calleeName)(call) !== 'addEventListener' || call.arguments.length < 2)
             continue;
-        const target = listenerTarget(m, call);
-        if (!GLOBAL_TARGET.test(target) || selfRemoving(call.arguments[2]))
+        const target = (0, memory_model_1.listenerTarget)(m, call);
+        if (!memory_model_1.GLOBAL_TARGET.test(target) || (0, memory_model_1.selfRemoving)(call.arguments[2]))
             continue;
-        if (bare(call.callee).type === 'Identifier' && m.bound.has('addEventListener'))
+        if ((0, memory_model_1.bare)(call.callee).type === 'Identifier' && m.bound.has('addEventListener'))
             continue;
         // One function for the whole module: adding it again does nothing.
-        const handler = bare(call.arguments[1]);
+        const handler = (0, memory_model_1.bare)(call.arguments[1]);
         if (handler.type === 'Identifier' && m.moduleNames.has(handler.name))
             continue;
         if (m.onlyOnce(call))
             continue;
-        const event = literal(call.arguments[0]);
-        const removal = listenerRemoval(m, call, target);
+        const event = (0, memory_model_1.literal)(call.arguments[0]);
+        const removal = (0, memory_model_1.listenerRemoval)(m, call, target);
         if (removal === 'works')
             continue;
         if (removal !== 'none') {
@@ -4265,7 +4839,7 @@ function detectMemoryIssues(filePath, content, ast) {
             const why = removal === 'other-function'
                 ? 'removeEventListener is given a different function than addEventListener was (a new arrow function or a new .bind() is a new function), so it removes nothing.'
                 : 'It is added and removed with a different capture flag, so removeEventListener does not find it.';
-            report('missing-event-removal', 'high', call, `'${event}' listener on ${target} is never removed: the removal does not match`, `${why} The listener, and everything it closes over, stays on ${target}.`, removal === 'other-function' ? 'Keep one reference to the handler and pass it to both calls.' : 'Pass the same capture option to both calls.', 0.9);
+            report('missing-event-removal', 'high', call, `'${event}' listener on ${target} is never removed: the removal does not match`, `${why} The listener, and everything it closes over, stays on ${target}.`, removal === 'other-function' ? 'Keep one reference to the handler and pass it to both calls.' : 'Pass the same capture option to both calls.', 0.9, { kind: 'listener', owner: m.owner(call), removal });
             continue;
         }
         const owner = m.owner(call);
@@ -4273,18 +4847,18 @@ function detectMemoryIssues(filePath, content, ast) {
             continue;
         // The same listener again (a cleanup that adds instead of removing): the
         // browser keeps one, and it is reported where it was first added.
-        const same = [target, m.text(call.arguments[0]), m.text(handler), String(capture(call.arguments[2]))].join('|');
+        const same = [target, m.text(call.arguments[0]), m.text(handler), String((0, memory_model_1.capture)(call.arguments[2]))].join('|');
         const seen = added.get(owner.node) ?? new Set();
         added.set(owner.node, seen);
-        if (seen.has(same) && pathText(handler))
+        if (seen.has(same) && (0, memory_model_1.pathText)(handler))
             continue;
         seen.add(same);
-        report(ruleFor(owner, 'missing-event-removal'), 'high', call, `${event ? `'${event}' listener` : 'Listener'} on ${target} is never removed`, `Nothing in this file removes it. ${target} outlives the component, so one more listener stays ${where(owner)}, with everything it closes over.`, 'Remove it at unmount with the same function reference, or pass an AbortController signal.', 0.8);
+        report(ruleFor(owner, 'missing-event-removal'), 'high', call, `${event ? `'${event}' listener` : 'Listener'} on ${target} is never removed`, `Nothing in this file removes it. ${target} outlives the component, so one more listener stays ${where(owner)}, with everything it closes over.`, 'Remove it at unmount with the same function reference, or pass an AbortController signal.', 0.8, { kind: 'listener', owner, removal });
     }
     // ---- intervals ----
-    const clears = m.calls.filter((c) => calleeName(c) === 'clearInterval' || calleeName(c) === 'clearTimeout');
+    const clears = m.calls.filter((c) => (0, memory_model_1.calleeName)(c) === 'clearInterval' || (0, memory_model_1.calleeName)(c) === 'clearTimeout');
     for (const call of m.calls) {
-        const callee = pathText(call.callee);
+        const callee = (0, memory_model_1.pathText)(call.callee);
         if (callee !== 'window.setInterval' && (callee !== 'setInterval' || m.bound.has('setInterval')))
             continue;
         if (m.onlyOnce(call))
@@ -4297,7 +4871,7 @@ function detectMemoryIssues(filePath, content, ast) {
             continue;
         if (kept.kind === 'name') {
             const short = kept.name.split('.').pop();
-            const matching = clears.filter((c) => pathText(c.arguments[0]).split('.').pop() === short);
+            const matching = clears.filter((c) => (0, memory_model_1.pathText)(c.arguments[0]).split('.').pop() === short);
             if (matching.length) {
                 // Cleared, but only by a handler that need not run before unmount.
                 if ((owner.kind !== 'class' && owner.kind !== 'options') || !kept.name.startsWith('this.'))
@@ -4310,35 +4884,35 @@ function detectMemoryIssues(filePath, content, ast) {
                 const byGlobal = matching.some((c) => m.clearedByGlobalListener(c));
                 if (inCallback || atTeardown || outside || byGlobal)
                     continue;
-                report('missing-timer-cleanup', 'medium', call, `Interval ${kept.name} is not cleared at unmount`, `${kept.name} is cleared in this class, but not from a teardown method. If the component goes first, the interval runs for ever and keeps the instance.`, 'Clear it in the teardown method too.', 0.7);
+                report('missing-timer-cleanup', 'medium', call, `Interval ${kept.name} is not cleared at unmount`, `${kept.name} is cleared in this class, but not from a teardown method. If the component goes first, the interval runs for ever and keeps the instance.`, 'Clear it in the teardown method too.', 0.7, { kind: 'interval', owner, name: kept.name });
                 continue;
             }
             // Read anywhere else, it may be cleared by whoever reads it.
             if (m.reads(kept.name) > 0)
                 continue;
         }
-        report(ruleFor(owner, 'missing-timer-cleanup'), 'high', call, 'Interval is never cleared', `Nothing can clear it: the id is ${kept.kind === 'dropped' ? 'not kept' : 'never used'}. One more interval runs ${where(owner)}, and keeps everything it closes over.`, 'Keep the id and call clearInterval at unmount.', 0.85);
+        report(ruleFor(owner, 'missing-timer-cleanup'), 'high', call, 'Interval is never cleared', `Nothing can clear it: the id is ${kept.kind === 'dropped' ? 'not kept' : 'never used'}. One more interval runs ${where(owner)}, and keeps everything it closes over.`, 'Keep the id and call clearInterval at unmount.', 0.85, { kind: 'interval', owner, name: kept.kind === 'name' ? kept.name : undefined });
     }
     // ---- subscriptions ----
     for (const call of m.calls) {
-        if (calleeName(call) !== 'subscribe' || !isMember(bare(call.callee)) || !call.arguments.length)
+        if ((0, memory_model_1.calleeName)(call) !== 'subscribe' || !(0, memory_model_1.isMember)((0, memory_model_1.bare)(call.callee)) || !call.arguments.length)
             continue;
         const owner = m.owner(call);
-        if (owner?.kind !== 'class' || componentKind(owner.node) !== 'angular' || rootFile)
+        if (owner?.kind !== 'class' || (0, memory_model_1.componentKind)(owner.node) !== 'angular' || rootFile)
             continue;
         const kept = m.result(call);
         if (kept.kind === 'elsewhere')
             continue;
         if (kept.kind === 'name' && m.reads(kept.name) > 0)
             continue;
-        const source = longLivedSource(m, call, owner.node);
+        const source = (0, memory_model_1.longLivedSource)(m, call, owner.node);
         if (!source)
             continue;
-        report('missing-subscription', 'high', call, `Subscription to ${source} is never ended`, `${source} outlives the component and does not complete, so it keeps one more subscriber, and the component behind it, for every instance.`, 'Add takeUntilDestroyed(), or keep the subscription and unsubscribe in ngOnDestroy, or use the async pipe.', 0.85);
+        report('missing-subscription', 'high', call, `Subscription to ${source} is never ended`, `${source} outlives the component and does not complete, so it keeps one more subscriber, and the component behind it, for every instance.`, 'Add takeUntilDestroyed(), or keep the subscription and unsubscribe in ngOnDestroy, or use the async pipe.', 0.85, { kind: 'subscription', owner });
     }
     // ---- observers on document, body, <html> ----
     for (const made of m.news) {
-        if (!OBSERVERS.has(pathText(made.callee).replace(/^window\./, '')))
+        if (!OBSERVERS.has((0, memory_model_1.pathText)(made.callee).replace(/^window\./, '')))
             continue;
         const owner = m.owner(made);
         if (!owner || rootFile)
@@ -4346,20 +4920,22 @@ function detectMemoryIssues(filePath, content, ast) {
         const kept = m.result(made);
         const p = m.up(made);
         let global = '';
-        if (isMember(p) && p.property?.name === 'observe')
-            global = pathText(m.up(p)?.arguments?.[0]);
+        if ((0, memory_model_1.isMember)(p) && p.property?.name === 'observe')
+            global = (0, memory_model_1.pathText)(m.up(p)?.arguments?.[0]);
         else if (kept.kind === 'name') {
-            const mine = m.calls.filter((c) => isMember(bare(c.callee)) && pathText(bare(c.callee).object) === kept.name);
-            if (mine.some((c) => calleeName(c) !== 'observe'))
+            const mine = m.calls.filter((c) => (0, memory_model_1.isMember)((0, memory_model_1.bare)(c.callee)) && (0, memory_model_1.pathText)((0, memory_model_1.bare)(c.callee).object) === kept.name);
+            if (mine.some((c) => (0, memory_model_1.calleeName)(c) !== 'observe'))
                 continue;
             if (m.reads(kept.name) > mine.length)
                 continue;
-            global = mine.map((c) => pathText(c.arguments[0])).find((t) => GLOBAL_TARGET.test(t) || t === 'document.head') ?? '';
+            global = mine.map((c) => (0, memory_model_1.pathText)(c.arguments[0])).find((t) => memory_model_1.GLOBAL_TARGET.test(t) || t === 'document.head') ?? '';
         }
-        if (!GLOBAL_TARGET.test(global) && global !== 'document.head')
+        if (!memory_model_1.GLOBAL_TARGET.test(global) && global !== 'document.head')
             continue;
-        report(ruleFor(owner, 'missing-observer-disconnect'), 'high', made, `${made.callee.name ?? 'Observer'} on ${global} is never disconnected`, `${global} outlives the component and keeps its observers, so one more stays ${where(owner)}.`, 'Call disconnect() at unmount.', 0.85);
+        report(ruleFor(owner, 'missing-observer-disconnect'), 'high', made, `${made.callee.name ?? 'Observer'} on ${global} is never disconnected`, `${global} outlives the component and keeps its observers, so one more stays ${where(owner)}.`, 'Call disconnect() at unmount.', 0.85, { kind: 'observer', owner, name: kept.kind === 'name' ? kept.name : undefined });
     }
+    if (fix && sites.length)
+        (0, memory_fix_1.withFixes)(m, sites, (code, tree) => findLeaks(filePath, code, tree, false));
     return issues.sort((a, b) => a.line - b.line);
 }
 // ---------------------------------------------------------------------------
@@ -8381,7 +8957,7 @@ function lastIndexWhere(items, test) {
  * Solution generation.
  *
  * Attaches suggested rewrites to findings. One generator per category; N+1,
- * missing index, payload and blocking I/O are covered so far, and a category without a
+ * missing index, payload, blocking I/O and memory leaks are covered so far, and a category without a
  * generator simply gets no solutions rather than a generic template.
  *
  * Generators read `DiagnosticIssue.codeBefore` — the whole loop or construct,
@@ -8389,7 +8965,7 @@ function lastIndexWhere(items, test) {
  * variable names in it.
  */
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.extractVariables = exports.parseCodeSafe = exports.generateTransformationCandidates = exports.analyzeCodePattern = exports.WEIGHT_PRESETS = exports.FitnessCalculator = exports.toAsync = exports.BlockingIoSolutionGenerator = exports.DEFAULT_ROW_LIMIT = exports.addRowLimit = exports.PayloadSolutionGenerator = exports.addIndexToModel = exports.IndexSolutionGenerator = exports.N1SolutionGenerator = exports.BaseSolutionGenerator = void 0;
+exports.extractVariables = exports.parseCodeSafe = exports.generateTransformationCandidates = exports.analyzeCodePattern = exports.WEIGHT_PRESETS = exports.FitnessCalculator = exports.MemorySolutionGenerator = exports.toAsync = exports.BlockingIoSolutionGenerator = exports.DEFAULT_ROW_LIMIT = exports.addRowLimit = exports.PayloadSolutionGenerator = exports.addIndexToModel = exports.IndexSolutionGenerator = exports.N1SolutionGenerator = exports.BaseSolutionGenerator = void 0;
 exports.hasSolutionGenerator = hasSolutionGenerator;
 exports.generateSolutionsFor = generateSolutionsFor;
 exports.attachSolutions = attachSolutions;
@@ -8397,6 +8973,7 @@ const n1_generator_1 = __nccwpck_require__(6500);
 const index_generator_1 = __nccwpck_require__(4693);
 const payload_generator_1 = __nccwpck_require__(9031);
 const blocking_io_generator_1 = __nccwpck_require__(535);
+const memory_generator_1 = __nccwpck_require__(9138);
 var base_generator_1 = __nccwpck_require__(8788);
 Object.defineProperty(exports, "BaseSolutionGenerator", ({ enumerable: true, get: function () { return base_generator_1.BaseSolutionGenerator; } }));
 var n1_generator_2 = __nccwpck_require__(6500);
@@ -8411,6 +8988,8 @@ Object.defineProperty(exports, "DEFAULT_ROW_LIMIT", ({ enumerable: true, get: fu
 var blocking_io_generator_2 = __nccwpck_require__(535);
 Object.defineProperty(exports, "BlockingIoSolutionGenerator", ({ enumerable: true, get: function () { return blocking_io_generator_2.BlockingIoSolutionGenerator; } }));
 Object.defineProperty(exports, "toAsync", ({ enumerable: true, get: function () { return blocking_io_generator_2.toAsync; } }));
+var memory_generator_2 = __nccwpck_require__(9138);
+Object.defineProperty(exports, "MemorySolutionGenerator", ({ enumerable: true, get: function () { return memory_generator_2.MemorySolutionGenerator; } }));
 var fitness_calculator_1 = __nccwpck_require__(318);
 Object.defineProperty(exports, "FitnessCalculator", ({ enumerable: true, get: function () { return fitness_calculator_1.FitnessCalculator; } }));
 Object.defineProperty(exports, "WEIGHT_PRESETS", ({ enumerable: true, get: function () { return fitness_calculator_1.WEIGHT_PRESETS; } }));
@@ -8424,6 +9003,7 @@ const GENERATORS = {
     index: () => new index_generator_1.IndexSolutionGenerator(),
     payload: () => new payload_generator_1.PayloadSolutionGenerator(),
     'blocking-io': () => new blocking_io_generator_1.BlockingIoSolutionGenerator(),
+    memory: () => new memory_generator_1.MemorySolutionGenerator(),
 };
 /** True when a generator exists for this finding's category. */
 function hasSolutionGenerator(category) {
@@ -8459,6 +9039,49 @@ async function attachSolutions(issues, context = {}) {
     return out;
 }
 //# sourceMappingURL=index.js.map
+
+/***/ }),
+
+/***/ 9138:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+/**
+ * Memory Leak Solution Generator
+ *
+ * Held to the Missing Index standard: paste the suggestion over `codeBefore` and
+ * the finding it came from is gone, and the file still parses. Unlike the other
+ * categories the rewrite is made by the rule (rules/memory-fix.ts), not here: a
+ * fix needs the whole file (is `untilDestroyed` imported, which method runs at
+ * unmount, is the name free), and it is checked against the whole file.
+ *
+ * Where no single construct can hold the fix, the rule writes a refactor note into
+ * the recommendation, and it comes back as a `memory-refactor` solution: risk high,
+ * no code.
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.MemorySolutionGenerator = void 0;
+const base_generator_1 = __nccwpck_require__(8788);
+const blocking_io_generator_1 = __nccwpck_require__(535);
+class MemorySolutionGenerator extends base_generator_1.BaseSolutionGenerator {
+    constructor() {
+        super(...arguments);
+        this.name = 'Memory Leak Solution Generator';
+    }
+    async generateSolutions(issue, _context) {
+        if (issue.category !== 'memory')
+            return [];
+        if (issue.codeBefore && issue.codeAfter) {
+            return [this.createSolution(issue.id || '', 1, 'memory-cleanup', issue.codeAfter, 85, issue.recommendation, 'low')];
+        }
+        if (!issue.recommendation?.startsWith(blocking_io_generator_1.REFACTOR_PREFIX))
+            return [];
+        return [this.createSolution(issue.id || '', 1, 'memory-refactor', '', 40, issue.recommendation, 'high')];
+    }
+}
+exports.MemorySolutionGenerator = MemorySolutionGenerator;
+//# sourceMappingURL=memory-generator.js.map
 
 /***/ }),
 
