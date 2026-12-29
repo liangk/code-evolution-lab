@@ -231,13 +231,15 @@ test('B1', 'Clean repo: passes, sets outputs, writes report files', 'must-fix', 
   return `issues-found=0, score=${r.outputs['confidence-score']}`;
 });
 
-test('B2', 'All 11 detector categories fire through the bundled action', 'must-fix', async () => {
+test('B2', 'Every default category fires through the bundled action; experimental resource does not', 'must-fix', async () => {
   const repo = makeRepo(fullRepo());
   const r = await runAction({ repo, inputs: { comment: 'false', 'fail-on': 'none', severity: 'low' } });
   const json = JSON.parse(readFileSync(join(repo, '.codeevolution/results.json'), 'utf-8'));
-  const cats = Object.entries(json.summary.byCategory).filter(([, n]) => n > 0).map(([c]) => c);
-  expect(cats.length === 11, `only ${cats.length}/11 categories: ${cats.join(', ')}`);
-  return `11/11 categories, ${r.outputs['issues-found']} issues`;
+  const cats = Object.entries(json.summary.byCategory).filter(([, n]) => n > 0).map(([c]) => c).sort();
+  // The resource rules are experimental since 1.6.0: off in a default scan.
+  const expected = ['blocking-io', 'bundle', 'caching', 'dom', 'index', 'loop', 'memory', 'n1', 'payload', 'redos'];
+  expect(cats.join() === expected.join(), `got ${cats.join(', ')}; expected ${expected.join(', ')}`);
+  return `${cats.length} categories, ${r.outputs['issues-found']} issues`;
 });
 
 test('B3', 'fail-on=critical fails a repo containing critical issues', 'must-fix', async () => {

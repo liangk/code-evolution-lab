@@ -29,6 +29,9 @@ permissions:
 
 env:
   FIXTURES: packages/core-engine/src/__tests__/fixtures
+  # Categories a default scan of the fixtures must report. The resource rules are
+  # experimental since 1.6.0 and off by default, so resource must not appear.
+  EXPECTED_CATEGORIES: blocking-io bundle caching dom index loop memory n1 payload redos
 
 jobs:
   dist-fresh:
@@ -82,7 +85,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Local checkout, reporting only: every category should fire.
+      # Local checkout, reporting only: every default category should fire.
       - name: Scan fixtures (local action, fail-on none)
         id: scan
         uses: ./packages/github-action
@@ -104,9 +107,9 @@ jobs:
           for f in results.json hotspots.md confidence-score.txt; do
             test -s "$FIXTURES/.codeevolution/$f" || { echo "::error::$f missing"; exit 1; }
           done
-          cats=$(jq '[.summary.byCategory[] | select(. > 0)] | length' "$FIXTURES/.codeevolution/results.json")
-          echo "issues=$ISSUES score=$SCORE categories=$cats/11"
-          test "$cats" -eq 11 || { echo "::error::only $cats/11 categories fired"; exit 1; }
+          cats=$(jq -r '[.summary.byCategory | to_entries[] | select(.value > 0) | .key] | sort | join(" ")' "$FIXTURES/.codeevolution/results.json")
+          echo "issues=$ISSUES score=$SCORE categories=$cats"
+          test "$cats" = "$EXPECTED_CATEGORIES" || { echo "::error::categories fired: '$cats', expected: '$EXPECTED_CATEGORIES'"; exit 1; }
 
       # Threshold must fail on push runs (PR runs scope to changed files,
       # which the harness covers with a mock API).
@@ -136,8 +139,8 @@ jobs:
           severity: low
           fail-on: none
           comment: 'false'
-      - name: Assert @v1 detects all 11 categories
+      - name: Assert @v1 detects every default category
         run: |
-          cats=$(jq '[.summary.byCategory[] | select(. > 0)] | length' "$FIXTURES/.codeevolution/results.json")
-          echo "@v1 categories: $cats/11"
-          test "$cats" -eq 11 || { echo "::error::@v1 only detects $cats/11 categories - move the v1 tag"; exit 1; }
+          cats=$(jq -r '[.summary.byCategory | to_entries[] | select(.value > 0) | .key] | sort | join(" ")' "$FIXTURES/.codeevolution/results.json")
+          echo "@v1 categories: $cats"
+          test "$cats" = "$EXPECTED_CATEGORIES" || { echo "::error::@v1 categories: '$cats', expected: '$EXPECTED_CATEGORIES' - check that the v1 tag is on the latest release"; exit 1; }
