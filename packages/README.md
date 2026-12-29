@@ -211,5 +211,6 @@ trusted publisher (package Settings, Trusted publishing, GitHub Actions):
 
 A new entry expires unless it publishes successfully within 2 days, so add it
 on the day of a release. npm does not validate the fields when saving; a typo
-shows up as `ENEEDAUTH` at publish time. Entries cannot be edited: delete the
-wrong one, add it again, then re-run the failed jobs.
+or a missing entry shows up as `E404 Not Found - PUT` at publish time. Entries
+cannot be edited: delete the wrong one, add it again, then re-run the failed
+jobs.
