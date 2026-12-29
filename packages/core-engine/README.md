@@ -115,9 +115,11 @@ const withSolutions = await attachSolutions(report.issues);
 Generators transform `issue.codeBefore` — the whole loop or construct, not just
 the reported line — so a suggestion comes back with your own variable names in
 it. What comes out is a scaffold with a placeholder where the real batch query
-goes, not a patch to apply blind. N+1, missing index and payload have
-generators so far. The index and payload ones are held to a stricter standard:
-paste the suggestion over `codeBefore`, scan again, and the finding is gone.
+goes, not a patch to apply blind. N+1, missing index, payload, blocking I/O and
+memory leaks have generators so far. All but N+1 are held to a stricter standard:
+paste the suggestion over `codeBefore`, scan again, and the finding is gone. Where
+that is not possible, blocking I/O and memory leaks return a refactor note with no
+code.
 
 ## Prisma schema analysis
 
@@ -158,6 +160,7 @@ interface DiagnosticIssue {
   description: string;
   snippet?: string;          // the reported line
   codeBefore?: string;       // the whole construct, for solution generators
+  codeAfter?: string;        // the same, rewritten, where the rule knows the fix (memory)
   recommendation: string;
   studyReference?: string;   // e.g. "Study 04, BM-04"
   empiricalSpeedup?: string; // e.g. "64× at n=10,000"

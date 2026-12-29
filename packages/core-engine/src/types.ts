@@ -53,6 +53,12 @@ export interface DiagnosticIssue {
    * the variable names are what a batch rewrite has to preserve.
    */
   codeBefore?: string;
+  /**
+   * `codeBefore` rewritten, where the rule that found the problem also knows the
+   * fix (the memory rules). Checked before it is set: pasted over `codeBefore`, the
+   * file parses and the finding is gone.
+   */
+  codeAfter?: string;
   /** How to fix. */
   recommendation: string;
   /** e.g. "Study 04, BM-04" */

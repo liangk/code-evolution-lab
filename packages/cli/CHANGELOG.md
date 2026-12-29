@@ -34,6 +34,11 @@ reported in product code was a leak.
 - `missing-event-removal` finds removals that cannot work: a different function, a
   second `.bind()`, a different capture flag.
 - `missing-timer-cleanup` finds intervals cleared by a handler but not at unmount.
+- **Solutions for memory leaks** (`--solutions`). Of the 108 findings on the study's
+  corpus, 59 get a rewrite to paste over the effect, method or statement; it is
+  offered only if the edited file parses and the finding is gone. The other 49 get a
+  note that says what to change, marked high risk, with no code.
+- `DiagnosticIssue.codeAfter`: `codeBefore` rewritten, where the rule knows the fix.
 
 ## [1.6.0] - 2026-12-27
 
