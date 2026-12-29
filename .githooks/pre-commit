@@ -1,0 +1,36 @@
+#!/bin/sh
+# Rebuilds packages/github-action/action-dist when a commit changes the code it
+# bundles, and adds it to the commit. CI (dist-fresh) fails when it is stale.
+#
+# Turn on, once per clone:  git config core.hooksPath .githooks
+# Skip for one commit:      git commit --no-verify
+
+BUNDLE=packages/github-action/action-dist
+
+# Everything the bundle is built from. Tests are not in it.
+set -- packages/core-engine/src packages/core-engine/package.json \
+  packages/core-engine/tsconfig.json packages/github-action/src \
+  packages/github-action/package.json packages/github-action/tsconfig.json \
+  packages/package-lock.json tsconfig.base.json \
+  ':(exclude)packages/core-engine/src/__tests__'
+
+git diff --cached --quiet -- "$@" && exit 0
+
+# The build reads the files on disk, not the staged ones. If they differ, the
+# bundle would not match the commit, and CI would fail anyway.
+if ! git diff --quiet -- "$@" || [ -n "$(git ls-files --others --exclude-standard -- "$@")" ]; then
+  echo "pre-commit: these files go into action-dist but are not fully staged:" >&2
+  git diff --name-only -- "$@" >&2
+  git ls-files --others --exclude-standard -- "$@" >&2
+  echo "pre-commit: stage or stash them, then commit again." >&2
+  exit 1
+fi
+
+echo "pre-commit: rebuilding action-dist..."
+# core-engine first: the action bundles its dist.
+if ! (cd packages && npm run build --workspace=core-engine && npm run build --workspace=github-action) >&2; then
+  echo "pre-commit: build failed, nothing was committed." >&2
+  exit 1
+fi
+
+git add -- "$BUNDLE"

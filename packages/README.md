@@ -186,6 +186,13 @@ the build and tests still pass. It broke 1.2.0 (the `replay` pin in `cli`) and
 had to be withdrawn because its `action-dist` bundled 1.5.1. The publish
 workflow runs the same check before anything reaches npm.
 
+Between releases, a pre-commit hook rebuilds `action-dist` whenever a commit
+changes the code it bundles. Turn it on once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
 Tag after pushing the commit. Publish from CI only, never from a local machine.
 
 ### npm access

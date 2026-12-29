@@ -1,2 +1,5 @@
 # Bundled action output: keep LF so a build on any OS matches the committed file
 packages/github-action/action-dist/** text eol=lf linguist-generated=true
+
+# Shell hooks must keep LF: sh cannot run them with CRLF
+.githooks/** text eol=lf
