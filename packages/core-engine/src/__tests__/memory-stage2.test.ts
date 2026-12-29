@@ -23,6 +23,8 @@ describe('listeners: held by window or document', () => {
     ['a new function to remove (posthog)', effect(`document.addEventListener('scroll', () => g(1)); return () => document.removeEventListener('scroll', () => g(1));`), 'missing-event-removal'],
     ['.bind() twice (tldraw, spree)', `class M { init() { document.addEventListener('click', this.h.bind(this)); } destroy() { document.removeEventListener('click', this.h.bind(this)); } }`, 'missing-event-removal'],
     ['an inline wrapper, the method removed (immich)', `class M { on() { window.addEventListener('mouseup', () => this.up()); } off() { window.removeEventListener('mouseup', this.up); } }`, 'missing-event-removal'],
+    ['another listener removed by a constant event name (mattermost)', effect(`document.addEventListener('click', f, true); el.addEventListener(E.ACTIVATE, g); return () => { document.removeEventListener('click', f); el.removeEventListener(E.ACTIVATE, g); };`), 'missing-event-removal'],
+    ['once, when the cleanup adds instead of removing (signal)', effect(`window.addEventListener('click', f, { capture: true }); return () => { window.addEventListener('click', f, { capture: true }); };`), 'missing-effect-cleanup'],
     ['through an alias', effect(`const body = document.body; body.addEventListener('click', f);`), 'missing-effect-cleanup'],
     ['Vue mounted hook', `export default { mounted() { window.addEventListener('scroll', this.on); } }`, 'missing-lifecycle-cleanup'],
     ['onMounted', `function useX() { const f = () => 1; onMounted(() => { window.addEventListener('scroll', f); }); }`, 'missing-lifecycle-cleanup'],

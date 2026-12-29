@@ -14,7 +14,7 @@ reported in product code was a leak.
 ### Upgrading
 
 - **Far fewer `memory/*` findings.** On the study's corpus 1.6.0 reports 24,347 and
-  this version 111, of which 76 are real leaks when read by hand. A baseline made
+  this version 108, of which 87 are real leaks when read by hand. A baseline made
   with an older version will show most memory findings as fixed.
 - **`missing-effect-cleanup` is `high`** (was `critical`) and
   `missing-observer-disconnect` is `high` (was `medium`).

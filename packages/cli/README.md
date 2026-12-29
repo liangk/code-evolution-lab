@@ -340,7 +340,7 @@ These patterns were derived from the loop-performance study in the research repo
 
 A missing cleanup is a leak only if something that outlives the component holds the registration, and it is made again and again. These rules report one only when both can be read from the file, and when no removal in it can work. One-shot timeouts and listeners on a component's own elements are not reported. `.vue` files are not read.
 
-On the 404 source trees of the Memory Leaks study they report 111 findings, 76 of them real leaks when read by hand. They miss most leaks that need another file to see.
+On the 404 source trees of the Memory Leaks study they report 108 findings, 87 of them real leaks when read by hand (59 in ordinary use, 28 only on an uncommon path). They miss most leaks that need another file to see.
 
 | Rule | Severity | What it detects | Real-world impact |
 |------|----------|----------------|------------------|

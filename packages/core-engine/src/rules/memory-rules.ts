@@ -350,6 +350,8 @@ function listenerRemoval(m: FileModel, call: Node, target: string): Removal {
     if (calleeName(r) !== 'removeEventListener') continue;
     const [e, h, o] = r.arguments;
     const other = literal(e);
+    // A named constant (Events.ACTIVATE) with another handler is another listener.
+    if (other === null && isMember(bare(e)) && !bare(e).computed && pathText(h) && pathText(handler) && pathText(h) !== pathText(handler)) continue;
     // An event read from a variable or a loop may be this one.
     if (other === null) return 'works';
     if (name === null) continue;
@@ -463,6 +465,7 @@ function detectMemoryIssues(filePath: string, content: string, ast: any): Diagno
   const where = (o: Owner) => (o.kind === 'effect' ? 'every time the effect runs' : 'for every instance mounted');
 
   // ---- listeners on window, document, body, <html> ----
+  const added = new Map<Node, Set<string>>();
   for (const call of m.calls) {
     if (calleeName(call) !== 'addEventListener' || call.arguments.length < 2) continue;
     const target = listenerTarget(m, call);
@@ -486,6 +489,13 @@ function detectMemoryIssues(filePath: string, content: string, ast: any): Diagno
     }
     const owner = m.owner(call);
     if (!owner || (rootFile && owner.kind !== 'options')) continue;
+    // The same listener again (a cleanup that adds instead of removing): the
+    // browser keeps one, and it is reported where it was first added.
+    const same = [target, m.text(call.arguments[0]), m.text(handler), String(capture(call.arguments[2]))].join('|');
+    const seen = added.get(owner.node) ?? new Set<string>();
+    added.set(owner.node, seen);
+    if (seen.has(same) && pathText(handler)) continue;
+    seen.add(same);
     report(ruleFor(owner, 'missing-event-removal'), 'high', call, `${event ? `'${event}' listener` : 'Listener'} on ${target} is never removed`,
       `Nothing in this file removes it. ${target} outlives the component, so one more listener stays ${where(owner)}, with everything it closes over.`,
       'Remove it at unmount with the same function reference, or pass an AbortController signal.', 0.8);
