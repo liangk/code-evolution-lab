@@ -338,16 +338,18 @@ These patterns were derived from the loop-performance study in the research repo
 
 ### Memory Rules (Study 03 — Memory Leaks)
 
-These patterns cause heap growth that doesn't recover across component mount/unmount cycles. They are the most common cause of browser tab memory exhaustion in long-lived React, Vue, and Angular applications.
+A missing cleanup is a leak only if something that outlives the component holds the registration, and it is made again and again. These rules report one only when both can be read from the file, and when no removal in it can work. One-shot timeouts and listeners on a component's own elements are not reported. `.vue` files are not read.
+
+On the 404 source trees of the Memory Leaks study they report 111 findings, 76 of them real leaks when read by hand. They miss most leaks that need another file to see.
 
 | Rule | Severity | What it detects | Real-world impact |
 |------|----------|----------------|------------------|
-| `memory/missing-effect-cleanup` | critical | `useEffect` with a side effect but no cleanup return function | Component unmount leaves subscriptions/listeners alive indefinitely |
-| `memory/missing-event-removal` | high | `addEventListener` with no corresponding `removeEventListener` | Event listeners accumulate on every render; DOM nodes cannot be GC'd |
-| `memory/missing-timer-cleanup` | high | `setInterval` or `setTimeout` without `clearInterval`/`clearTimeout` | Timers keep firing after component is gone; causes ghost state updates |
-| `memory/missing-subscription` | high | RxJS `.subscribe()` without `.unsubscribe()` or `takeUntil` | Observable chains stay alive and trigger state mutations on dead components |
-| `memory/missing-observer-disconnect` | medium | `IntersectionObserver`, `MutationObserver`, `ResizeObserver` without `.disconnect()` | Observers retain references to DOM trees, preventing garbage collection |
-| `memory/missing-lifecycle-cleanup` | high | Vue `onMounted` / Angular `ngOnInit` setup without corresponding teardown hook | Framework lifecycle listeners outlive the component instance |
+| `memory/missing-effect-cleanup` | high | In a React effect: a listener on `window`/`document`, an interval or an observer that nothing removes | One more stays each time the effect runs, with everything it closes over |
+| `memory/missing-lifecycle-cleanup` | high | The same in a Vue, Angular or class mount hook | One more stays for every instance mounted |
+| `memory/missing-event-removal` | high | A removal that cannot work (another function, a second `.bind()`, another capture flag), or a listener added elsewhere in a component class and never removed | The code looks cleaned up, but every listener stays |
+| `memory/missing-timer-cleanup` | high / medium | An interval never cleared, or cleared only by an event handler and not at unmount (medium) | It runs for ever and keeps the instance |
+| `memory/missing-subscription` | high | In an Angular component: a subscription to a store, `router.events`, the parent route or a service's stream, with no `takeUntil`, `take` or `unsubscribe` | The stream keeps every component that ever subscribed |
+| `memory/missing-observer-disconnect` | high | An observer on `document`, `body` or `<html>` in a component class, never disconnected | The document keeps the observer and its callback |
 
 ### Index Rules (Study 05 — Missing Database Indexes)
 

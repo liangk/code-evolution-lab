@@ -7,6 +7,34 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+The memory rules were recalibrated against the repositories of the Memory Leaks
+study (Study 03's corpus, rescanned at the same commits). About 8% of what they
+reported in product code was a leak.
+
+### Upgrading
+
+- **Far fewer `memory/*` findings.** On the study's corpus 1.6.0 reports 24,347 and
+  this version 111, of which 76 are real leaks when read by hand. A baseline made
+  with an older version will show most memory findings as fixed.
+- **`missing-effect-cleanup` is `high`** (was `critical`) and
+  `missing-observer-disconnect` is `high` (was `medium`).
+
+### Changed
+
+- A listener, interval, subscription or observer is reported only when something
+  that outlives the component holds it, it is made repeatedly, and no removal in
+  the file can remove it. No longer reported: one-shot `setTimeout`, a component's
+  own elements, module-level and app-root code, code behind an install-once flag,
+  tests, examples, docs and minified files.
+- `missing-subscription` covers Angular components, by the type of the service.
+- Findings point at the registration, not at the `useEffect` or class around it.
+
+### Added
+
+- `missing-event-removal` finds removals that cannot work: a different function, a
+  second `.bind()`, a different capture flag.
+- `missing-timer-cleanup` finds intervals cleared by a handler but not at unmount.
+
 ## [1.6.0] - 2026-12-27
 
 The resource rules were recalibrated against the 359 repositories of the
