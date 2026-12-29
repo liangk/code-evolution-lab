@@ -7,6 +7,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-29
+
 The memory rules were recalibrated against the repositories of the Memory Leaks
 study (Study 03's corpus, rescanned at the same commits). About 8% of what they
 reported in product code was a leak.
