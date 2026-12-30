@@ -40,7 +40,7 @@ instead — it bundles this package.
 | Category | What it covers | Origin |
 |----------|----------------|--------|
 | **N+1** | ORM/DB calls made once per loop iteration instead of a batched query | Study 01 — N+1 Query |
-| **Blocking I/O** | Sync file, crypto, child-process, and DB calls that block the event loop | Study 02 — Blocking I/O |
+| **Blocking I/O** | Sync file, crypto, zlib, child-process, DB and isolated-vm calls that block the event loop | Study 02 — Blocking I/O |
 | **Memory** | React/Vue/Angular cleanup issues, listener leaks, timer leaks, subscription leaks, observer leaks | Study 03 — Memory Leaks |
 | **Loop** (experimental) | A list searched again for every item, an accumulator copied for every item, both only where the file shows the lists grow; by rule id, also await, regex, `JSON.parse` and nested loops inside loops | Study 04 — Loop Performance |
 | **Index** | Missing Prisma foreign-key, filter, sort, and composite indexes | Study 05 — Missing Index |

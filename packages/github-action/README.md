@@ -138,7 +138,7 @@ The action looks for `.codeevolution/baseline.json` at the repo root first, then
 | Category | Rules | Source Study |
 |----------|-------|-------------|
 | **N+1** | 1 anti-pattern (ORM/DB call inside a loop) | Study 01: N+1 Query |
-| **Blocking I/O** | 4 anti-patterns (sync file, crypto, child-process, DB) | Study 02: Blocking I/O |
+| **Blocking I/O** | 6 anti-patterns (sync file, crypto, zlib, child-process, DB, isolated-vm) | Study 02: Blocking I/O |
 | **Memory** | 6 anti-patterns (useEffect, listeners, timers, subscriptions) | Study 03: Memory Leaks |
 | **Loop** | Experimental, not run by the action (use the CLI with `--category loop`) | Study 04: Loop Performance |
 | **Index** | 4 anti-patterns (FK, filter, sort, composite — Prisma) | Study 05: Missing Index |

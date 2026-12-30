@@ -83,7 +83,7 @@ The package has 42 rules in 11 categories, derived from empirical studies. The t
 | Category | Patterns detected | Source study |
 |----------|-------------------|-------------|
 | **N+1** | ORM/DB call made once per loop iteration | Study 01 — N+1 Query |
-| **Blocking I/O** | Sync file, crypto, child-process, DB calls | Study 02 — Blocking I/O |
+| **Blocking I/O** | Sync file, crypto, zlib, child-process, DB and isolated-vm calls | Study 02 — Blocking I/O |
 | **Loop** (experimental) | A list searched again for every item, an accumulator copied for every item; await, regex, `JSON.parse` and nested loops inside loops | Study 04 — Loop Performance |
 | **Memory** | Missing useEffect cleanup, event listener leaks, timer leaks, RxJS subscription leaks, Observer leaks, Vue/Angular lifecycle leaks | Study 03 — Memory Leaks |
 | **Index** | Missing FK index, missing filter/sort index, missing composite index (Prisma schemas) | Study 05 — Missing Index |
