@@ -1,131 +1,111 @@
 # @code-evolution/core-engine
 
-> Unified detection engine for empirical software diagnostics
+> The detection engine behind [`code-evolution-lab`](https://www.npmjs.com/package/code-evolution-lab), as a library.
 
-`@code-evolution/core-engine` is the shared analysis package behind the `code-evolution-lab` CLI and the GitHub Action. It turns the research from [`liangk/empirical-study`](https://github.com/liangk/empirical-study) into reusable programmatic building blocks for scanning projects, generating reports, and comparing codebase health over time.
-
-It is designed for teams that want the detection engine without coupling themselves to the CLI UX. If you want to embed empirical diagnostics into your own workflow, CI pipeline, internal platform, or developer tooling, this is the package that provides the underlying primitives.
+It scans JavaScript, TypeScript and Prisma schemas for performance problems, and returns the findings as data. The command line tool and the GitHub Action are built on it. If you only want to scan a project, use the [command line tool](https://www.npmjs.com/package/code-evolution-lab) instead.
 
 ```bash
 npm install @code-evolution/core-engine
 ```
 
-Requires Node 18 or later. Ships TypeScript types. If you just want to scan a
-project from the command line, install [`code-evolution-lab`](https://www.npmjs.com/package/code-evolution-lab)
-instead — it bundles this package.
+Node.js 18 or later. Types are included.
 
-## What this package provides
+## Before you build on it
 
-- **35 detection rules** derived from all 11 empirical studies
-- **Babel AST analysis** for JavaScript/TypeScript patterns
-- **Prisma schema analysis** for missing database indexes
-- **Reporting** in JSON, Markdown, and console formats
-- **Baseline system** for temporal comparison
+The 42 rules come from eleven studies in [liangk/empirical-study](https://github.com/liangk/empirical-study). For eight categories we checked what the rules report against the source, and rebuilt them, because most of what the first versions reported was wrong. This is where they stand:
 
-## Why use the core engine directly?
+| Category | Default scan | Findings that are real |
+|---|---|---|
+| `n1` | On | 212 of 213, in 28 repositories |
+| `redos` | On | 131 of 133 can be made to hang. Whether an attacker can reach them is not checked |
+| `memory` | On | 87 of 108 |
+| `payload` | On | 53 to 98% by rule, of the findings that can be judged. About half of the row-limit ones cannot |
+| `blocking-io` | On | 16 of 24 sampled at `medium` or above, about 7% of all |
+| `index` | On | Foreign keys are read exactly as Prisma reads them. The other three rules are not measured |
+| `loop` | **Off** | 24 of 51 for two rules, about 4% for the other five |
+| `resource` | **Off** | 2 of 122 |
+| `bundle`, `dom`, `caching` | On | **Not checked yet.** They match on names, and make up [about 60%](https://github.com/liangk/empirical-study/blob/main/stories/08-loops/results/default-scan.json) of the findings in a typical application |
 
-- **Build custom workflows** — integrate diagnostics into your own scripts, editors, bots, or internal tooling
-- **Reuse the report pipeline** — generate JSON, Markdown, and score outputs without reimplementing reporting logic
-- **Control the analysis scope** — choose categories, severity thresholds, and registry composition programmatically
-- **Extend the rule set** — register your own custom rules alongside the built-in empirical ones
+Most rules were tuned on the code they were scored on, so expect less on yours. They also miss things. The [command line tool's README](https://github.com/liangk/code-evolution-lab/tree/main/packages/cli#how-often-is-a-finding-right) has the details, every rule, and the known problems.
 
-## Who uses this package?
+If you show findings to other people, show this too. A list where half is wrong is useful to someone who knows it, and a waste of time to someone who doesn't.
 
-- **The CLI** uses it to scan local projects and write `.codeevolution/` output
-- **The GitHub Action** uses it to analyze pull requests and compare against baselines
-- **Custom integrations** can call it directly to build organization-specific diagnostics workflows
-
-## Rule categories
-
-| Category | What it covers | Origin |
-|----------|----------------|--------|
-| **N+1** | ORM/DB calls made once per loop iteration instead of a batched query | Study 01 — N+1 Query |
-| **Blocking I/O** | Sync file, crypto, zlib, child-process, DB and isolated-vm calls that block the event loop | Study 02 — Blocking I/O |
-| **Memory** | React/Vue/Angular cleanup issues, listener leaks, timer leaks, subscription leaks, observer leaks | Study 03 — Memory Leaks |
-| **Loop** (experimental) | A list searched again for every item, an accumulator copied for every item, both only where the file shows the lists grow; by rule id, also await, regex, `JSON.parse` and nested loops inside loops | Study 04 — Loop Performance |
-| **Index** | Missing Prisma foreign-key, filter, sort, and composite indexes | Study 05 — Missing Index |
-| **Resource** (experimental) | Unclosed connections, streams, and file handles | Study 06 — Resource Leaks |
-| **Bundle** | Heavy package imports and namespace imports that defeat tree-shaking | Study 07 — Bundle Bloat |
-| **DOM** | DOM manipulation in loops, innerHTML XSS risk, document.write() | Study 08 — DOM Manipulation |
-| **Payload** | Unbounded queries (ORM finders and query builders), unpaginated API and GraphQL responses, deep relation includes, `SELECT *` sent to a database | Study 09 — Large Payloads |
-| **ReDoS** | Regex patterns vulnerable to catastrophic backtracking | Study 10 — ReDoS |
-| **Caching** | Repeated expensive calls and uncached API/DB calls in hot paths | Study 11 — Caching |
-
-Experimental rules do not run in a default scan, because most of what they report is not a real problem. Name their category in `categories`, name the rule in `rules`, or set `includeExperimental`.
-
-Every issue emitted by the engine carries rule metadata, severity, a recommendation, and research context such as `studyReference` and `empiricalSpeedup` when available.
-
-## API
+## Scan a project
 
 ```typescript
-import {
-  RuleRegistry,
-  getAllRules,
-  analyzeDirectory,
-  createBaseline,
-  compareBaseline,
-  writeJsonReport,
-  writeMarkdownReport,
-  writeScoreFile,
-  printReport,
-} from '@code-evolution/core-engine';
+import { RuleRegistry, getAllRules, analyzeDirectory } from '@code-evolution/core-engine';
 
-// Set up registry with all rules
 const registry = new RuleRegistry();
 registry.registerAll(getAllRules());
 
-// Analyze a directory
 const report = analyzeDirectory({
   targetPath: '/path/to/project',
+  categories: ['n1', 'redos', 'memory'],
   minSeverity: 'medium',
-  categories: ['loop', 'memory'],
 }, registry);
 
-// Or several sibling directories as one scope. Reported paths stay relative
-// to targetPath, so they read the same as a single-directory scan.
-const scoped = analyzeDirectory({
-  targetPath: '/path/to/project',
-  includePaths: ['/path/to/project/server/routes', '/path/to/project/server/queues'],
-}, registry);
-
-// Denominators from the rules that ran, e.g. { 'index.foreignKeys': 8, ... }
-console.log(report.metrics);
-
-// Output
-printReport(report);                          // Console
-writeJsonReport(report, '.codeevolution');     // JSON file
-writeMarkdownReport(report, '.codeevolution'); // Markdown file
-writeScoreFile(report, '.codeevolution');       // Score file
-
-// Baseline
-const baseline = createBaseline(report);
-// ... later ...
-const diff = compareBaseline(baseline, newReport);
+for (const issue of report.issues) {
+  console.log(`${issue.severity} ${issue.rule} ${issue.file}:${issue.line}`);
+}
 ```
 
-### Suggested rewrites
+Other options:
+
+| Option | What it does |
+|---|---|
+| `includePaths` | Scan these directories as one. Paths in the report stay relative to `targetPath` |
+| `rules` | Run only these rule ids |
+| `includeExperimental` | Also run every rule that is off by default |
+| `exclude` | Skip files and directories with these exact names. Not globs |
+
+**Rules that are off by default** carry `experimental: true`, and run when you name their category or id. With `experimental: 'by-id'` naming the category is not enough. Five loop rules are like that, because they would bury the other two.
+
+`report.metrics` holds what the rules looked at, for example `index.foreignKeys`. One foreign key without an index means something else among three than among three hundred.
+
+## Reports and baselines
+
+```typescript
+import {
+  printReport, writeJsonReport, writeMarkdownReport, writeScoreFile,
+  createBaseline, compareBaseline,
+} from '@code-evolution/core-engine';
+
+printReport(report);
+writeJsonReport(report, '.codeevolution');
+writeMarkdownReport(report, '.codeevolution');
+writeScoreFile(report, '.codeevolution');
+
+const baseline = createBaseline(report);
+const diff = compareBaseline(baseline, laterReport);   // new and resolved findings, change in score
+```
+
+A finding is recognised by its rule, file, line and title, so one that moves to another line counts as resolved and new.
+
+The score (0 to 100) is the number of findings per file, weighted by severity and `confidence`. The weights are set by hand. Use it to see whether one project moves, not to compare projects.
+
+## Suggested fixes
 
 ```typescript
 import { attachSolutions } from '@code-evolution/core-engine';
 
-// Adds a ranked `solutions` array to each finding that has a generator.
-// A finding with no applicable rewrite gets no `solutions` key at all rather
-// than a generic template.
-const withSolutions = await attachSolutions(report.issues);
+const issues = await attachSolutions(report.issues);
 ```
 
-Generators transform `issue.codeBefore` — the whole loop or construct, not just
-the reported line — so a suggestion comes back with your own variable names in
-it. What comes out is a scaffold with a placeholder where the real batch query
-goes, not a patch to apply blind. N+1, missing index, payload, blocking I/O and
-memory leaks have generators so far. All but N+1 are held to a stricter standard:
-paste the suggestion over `codeBefore`, scan again, and the finding is gone. Where
-that is not possible, blocking I/O and memory leaks return a refactor note with no
-code.
+This adds a `solutions` array to each finding that has one.
 
-## Prisma schema analysis
+| Category | What you get |
+|---|---|
+| `index`, `payload` (row limits), `blocking-io`, `memory` | Code to put in place of `codeBefore`, tested by applying it and scanning again: the finding is gone |
+| `redos` | A regex that no longer hangs on short input and accepts the same strings. Proved, except with lookarounds and backreferences, where it is tested |
+| `n1` | An outline with your names in it, and a placeholder where the batch query goes |
+| `resource` | A note on what to check, without code |
+| `loop`, `bundle`, `dom`, `caching` | Nothing beyond `recommendation` |
 
-The schema parser behind the index rules is exported for use on its own:
+Where no safe rewrite exists, `blocking-io`, `memory` and `redos` return a note without code, and the others return nothing. A finding that goes away is not proof that the code behaves the same. A row limit, for one, cuts off the rows after it.
+
+## Prisma schemas
+
+The parser behind the index rules can be used on its own:
 
 ```typescript
 import { readFileSync } from 'fs';
@@ -138,35 +118,29 @@ for (const fk of foreignKeyCoverage(models)) {
 }
 ```
 
-`foreignKeyCoverage` is the single place foreign-key coverage is decided: the
-detection rule and the scan metrics both call it. A foreign key is covered when
-some index leads with all of its columns — `@id`, `@unique`, `@@id`,
-`@@unique` and `@@index` all count, since each creates a real index. Models
-marked `@@ignore` are skipped, and views are not parsed.
+A foreign key is covered when an index starts with all of its columns. `@id`, `@unique`, `@@id`, `@@unique` and `@@index` count, because each creates a real index. Models marked `@@ignore` are skipped, and views are not parsed.
 
-The parser agrees with Prisma's own on every model, foreign key and index
-across 2,961 public schemas; the cross-check is in
-[`stories/02-missing-index`](https://github.com/liangk/empirical-study/tree/main/stories/02-missing-index).
+On [2,961 public schemas](https://github.com/liangk/empirical-study/tree/main/stories/02-missing-index) the parser agrees with Prisma's own on every model, foreign key and index. It reads the schema, not the database: MySQL indexes a foreign key by itself when it has the constraint, and the parser doesn't take that into account.
 
-## Types
+## What a finding looks like
 
 ```typescript
 interface DiagnosticIssue {
   id: string;
-  rule: string;              // e.g. "loop/array-scan-in-loop"
+  rule: string;              // e.g. "n1/query-in-loop"
   category: DiagnosticCategory;
-  severity: Severity;
+  severity: Severity;        // the impact if it is real, not how likely that is
   file: string;
   line: number;
   title: string;
   description: string;
-  snippet?: string;          // the reported line
-  codeBefore?: string;       // the whole construct, for solution generators
-  codeAfter?: string;        // the same, rewritten, where the rule knows the fix (memory)
   recommendation: string;
-  studyReference?: string;   // e.g. "Study 04, BM-04"
-  empiricalSpeedup?: string; // e.g. "64× at n=10,000"
-  confidence: number;        // 0.0–1.0
+  snippet?: string;          // the reported line
+  codeBefore?: string;       // the whole construct, for suggested fixes
+  codeAfter?: string;        // the same, rewritten, where the rule knows the fix
+  studyReference?: string;   // where the rule comes from
+  empiricalSpeedup?: string; // what a benchmark measured, not a prediction for this code
+  confidence: number;        // 0 to 1, a weight set by hand. Not the measured share of real findings
 }
 
 type DiagnosticCategory =
@@ -175,34 +149,37 @@ type DiagnosticCategory =
 type Severity = 'critical' | 'high' | 'medium' | 'low';
 ```
 
-## Custom Rules
+## Your own rules
 
 ```typescript
-import { RuleDefinition, RuleRegistry } from '@code-evolution/core-engine';
+import { RuleRegistry, type RuleDefinition } from '@code-evolution/core-engine';
 
-const myRule: RuleDefinition = {
-  id: 'custom/my-pattern',
-  name: 'My Custom Pattern',
-  category: 'loop',
-  severity: 'high',
+const noDebugger: RuleDefinition = {
+  id: 'custom/no-debugger',
+  name: 'Debugger statement',
+  category: 'blocking-io',
+  severity: 'low',
   filePatterns: ['*.ts', '*.js'],
   needsAst: false,
   detect(filePath, content) {
-    const issues = [];
-    // Your detection logic here
-    return issues;
+    return content.split('\n').flatMap((text, i) => (/^\s*debugger\b/.test(text) ? [{
+      id: '', rule: 'custom/no-debugger', category: 'blocking-io' as const, severity: 'low' as const,
+      file: filePath, line: i + 1,
+      title: 'debugger statement', description: 'Stops the process when a debugger is attached.',
+      recommendation: 'Remove it.', confidence: 1,
+    }] : []));
   },
 };
 
 const registry = new RuleRegistry();
-registry.register(myRule);
+registry.register(noDebugger);
 ```
 
-Two optional hooks exist for rules that work across files. `reset()` is called
-before every scan, so state from one project cannot leak into the next.
-`metrics()` is called after it and returns namespaced counters — what the rule
-examined, not just what it found — which the engine collects into
-`report.metrics`.
+With `needsAst: true`, `detect` gets a Babel AST as its third argument.
+
+Rules that work across files have three more hooks: `reset()` runs before each scan, `finalize(issues)` runs after the last file and can replace the rule family's findings, and `metrics()` returns counters for `report.metrics`.
+
+Before you trust a new rule, run it on code you didn't write and read what it reports. Every rule we checked that matched on a method name alone was wrong most of the time.
 
 ## License
 

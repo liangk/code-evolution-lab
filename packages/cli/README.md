@@ -1,526 +1,295 @@
-# code-evolution-lab CLI
+# code-evolution-lab
 
-> Evolution-Aware Static Analysis — empirical software diagnostics as code
+> Finds performance problems in JavaScript and TypeScript, and tells you how often each rule is right.
 
-`code-evolution-lab` scans any JavaScript or TypeScript codebase for performance anti-patterns that are known to cause measurable degradation in production. Its rules are derived from **11 completed empirical studies** published in [liangk/empirical-study](https://github.com/liangk/empirical-study), which combine controlled benchmarks with static analysis evaluation and real-world corpus scans.
+`code-evolution-lab` scans a project for patterns such as database queries in a loop, synchronous calls in a request handler, regexes that hang, listeners that are never removed and missing Prisma indexes.
 
-It is not a linter that flags style preferences. It flags patterns where measured evidence shows a **10×–64× performance cost** at realistic data scales — and it tells you the exact magnitude.
+Every rule started as a study in [liangk/empirical-study](https://github.com/liangk/empirical-study): a benchmark of what the pattern costs, and a scan of real repositories. Then we went back. For eight of the eleven categories we scanned the same kind of code again at fixed commits, checked what the rules reported against the source, and rebuilt them. Most of what the first versions reported was wrong, and the original articles now say so.
 
----
-
-## Why use this tool?
-
-Most static analysis tools flag what *could* be wrong. `code-evolution-lab` flags patterns that were studied in published empirical research — measured with controlled experiments and paired with static analysis evaluation and corpus scans.
-
-**What you get:**
-
-- **Evidence-backed findings** — every issue links to the study and benchmark that quantified the cost (e.g., `46× slower at n=100,000`)
-- **A confidence score** — a single 0–100 health number for your codebase that you can track over time
-- **Temporal comparison** — capture a snapshot before refactoring, compare after, and know definitively whether you improved or regressed
-- **Reproducible benchmarks** — re-run the original study benchmarks locally with `replay` to verify the evidence for yourself
-- **CI-ready output** — JSON, Markdown, and exit codes designed for pipeline integration out of the box
-
-**Who is this for:**
-
-- **Engineering teams** who want to catch performance regressions before they reach production
-- **Tech leads and architects** who want an objective, evidence-based measure of codebase health
-- **Individual developers** who want to learn which patterns actually matter and why
-- **Open source maintainers** who want a reproducibility-first approach to performance claims
-
----
-
-## Quick Start
+So a finding is a place to look. It is not a proven problem, and the table below says how much to trust it.
 
 ```bash
-# Scan your project immediately — no install required
 npx code-evolution-lab analyze .
 ```
 
-For a typical first-use workflow:
+It runs on your machine and needs Node.js 18 or later.
 
-```bash
-# 1. Analyze your project (writes findings to .codeevolution/)
-npx code-evolution-lab analyze . --severity high
+## How often is a finding right?
 
-# 2. Capture a baseline snapshot before making changes
-npx code-evolution-lab scan
+"Real" means that the finding met written criteria when it was read against the source: the work really repeats, the leak really stays, the regex really hangs.
 
-# 3. Refactor, then verify you improved (not regressed)
-npx code-evolution-lab compare
-```
+| Category | Default scan | Checked on | First version | Now |
+|---|---|---|---|---|
+| [N+1 queries](https://github.com/liangk/empirical-study/tree/main/stories/01-n-plus-1-query) | On | 28 repositories | 12 to 40% real | **212 of 213** real |
+| [ReDoS](https://github.com/liangk/empirical-study/tree/main/stories/07-redos) | On | 313 repositories | 35% hang | **131 of 133** hang |
+| [Memory leaks](https://github.com/liangk/empirical-study/tree/main/stories/06-memory-leaks) | On | 404 source trees | about 8% real | **87 of 108** real, 59 of them in ordinary use |
+| [Large payloads](https://github.com/liangk/empirical-study/tree/main/stories/03-large-payloads) | On | 283 repositories | about 9% real | **53 to 98%** by rule, of the findings that can be judged. About half of the row-limit ones cannot |
+| [Blocking I/O](https://github.com/liangk/empirical-study/tree/main/stories/04-blocking-io) | On | 237 repositories | about 4% real | **16 of 24** sampled at `medium` or above. About 7% of all, because `low` is mostly harmless |
+| [Missing indexes](https://github.com/liangk/empirical-study/tree/main/stories/02-missing-index) | On | 2,961 Prisma schemas | 5 of 31 right, on one project | Foreign keys: read exactly as Prisma reads them. The other three rules: **not measured** |
+| [Loops](https://github.com/liangk/empirical-study/tree/main/stories/08-loops) | **Off** | 25 applications | about 4% real | **24 of 51** real |
+| [Resource leaks](https://github.com/liangk/empirical-study/tree/main/stories/05-resource-leaks) | **Off** | 359 repositories | almost none | **2 of 122** real |
+| Bundle size, DOM, caching | On | **Not checked yet** | | See [below](#three-categories-are-not-checked-yet) |
 
----
+What these numbers rest on:
 
-## Installation
+- **Most rules were tuned on the code they were scored on.** Expect less on yours. The exceptions are loops, scored once on applications kept apart, and part of N+1: 23 of 23 on five repositories never used for tuning.
+- **The reading was done with AI assistants**, against written criteria. The criteria, the labels and the scripts are in the linked folders, so you can check them.
+- **They miss things.** The memory rules find 6 of the 31 leaks we knew of, and the loop rules 2 of 18. ReDoS leaves out regexes that need tens of thousands of characters to hang. A clean scan means that nothing obvious was found.
+- **Real is not the same as urgent.** A real N+1 on ten rows in an admin page can wait. How often the code runs and on how much data is something you know and the scanner doesn't.
 
-```bash
-# Run directly with npx (no install required)
-npx code-evolution-lab analyze .
+### Three categories are not checked yet
 
-# Or install globally for repeated use
-npm install -g code-evolution-lab
-```
+The bundle, DOM and caching rules are still first versions, and they match on names. Yet they make up [about 60%](https://github.com/liangk/empirical-study/blob/main/stories/08-loops/results/default-scan.json) of what a default scan reports in a typical application (the median of 50). Treat them as hints. What we know so far:
 
----
+- **Caching** counts any call named `find`, `query` or `request` as expensive, so `Array.find()` is reported too. It compares arguments only when they are literals or plain names: two different SQL statements can count as the same call. And on a generated migration of a few megabytes it can take minutes.
+- **`bundle/heavy-package-import`** can't tell browser code from server code, where the size of a package matters much less.
+- **`bundle/namespace-import`** contradicts [our own benchmark](https://stackinsight.dev/blog/bundle-bloat-empirical-study): with esbuild, `import * as` and named imports of a library that supports tree-shaking gave the same bundle.
+- **`dom/manipulation-in-loop`** also reports `appendChild`, which [cost nothing extra](https://stackinsight.dev/blog/dom-manipulation-empirical-study) in Chromium. `innerHTML` in a loop is the part that matters.
 
 ## Commands
 
-### `analyze` — Scan a project
+### `analyze`
 
 ```bash
 code-evolution-lab analyze [paths...]
 ```
 
-Analyzes the target directories (default: current directory) and produces:
+Scans the given directories (default: the current one), prints the findings, and writes them to `.codeevolution/`.
 
-- A colored console summary with rule IDs, file locations, severity, and empirical speedup data
-- `.codeevolution/results.json` — full machine-readable findings
-- `.codeevolution/hotspots.md` — human-readable Markdown report with code context
-- `.codeevolution/confidence-score.txt` — the overall 0–100 health score
-
-The package has 42 rules in 11 categories, derived from empirical studies. The ten loop and resource rules are experimental and run only when asked for:
-
-| Category | Patterns detected | Source study |
-|----------|-------------------|-------------|
-| **N+1** | ORM/DB call made once per loop iteration | Study 01 — N+1 Query |
-| **Blocking I/O** | Sync file, crypto, zlib, child-process, DB and isolated-vm calls | Study 02 — Blocking I/O |
-| **Loop** (experimental) | A list searched again for every item, an accumulator copied for every item; await, regex, `JSON.parse` and nested loops inside loops | Study 04 — Loop Performance |
-| **Memory** | Missing useEffect cleanup, event listener leaks, timer leaks, RxJS subscription leaks, Observer leaks, Vue/Angular lifecycle leaks | Study 03 — Memory Leaks |
-| **Index** | Missing FK index, missing filter/sort index, missing composite index (Prisma schemas) | Study 05 — Missing Index |
-| **Resource** (experimental) | Unclosed connections, streams, file handles | Study 06 — Resource Leaks |
-| **Bundle** | Heavy package imports, namespace imports that block tree-shaking | Study 07 — Bundle Bloat |
-| **DOM** | DOM manipulation in loops, innerHTML XSS risk, document.write() | Study 08 — DOM Manipulation |
-| **Payload** | Unbounded queries, unpaginated API and GraphQL responses, deep relation includes, `SELECT *` sent to a database | Study 09 — Large Payloads |
-| **ReDoS** | Regexes that hang on short input, and slow regexes applied to request data | Study 10 — ReDoS |
-| **Caching** | Repeated expensive calls, uncached API/DB calls in hot paths | Study 11 — Caching |
-
-Full per-rule detail for every category is in [Detection Rules](#detection-rules) below.
-
-**Options:**
-
-| Flag | Description | Default |
+| Flag | What it does | Default |
 |------|-------------|---------|
-| `-s, --severity <level>` | Minimum severity to report: `critical\|high\|medium\|low` | `low` |
-| `-c, --category <cat>` | Filter to one category: `n1\|blocking-io\|loop\|memory\|index\|resource\|bundle\|dom\|payload\|redos\|caching` | all but `loop` and `resource` |
-| `--experimental` | Also run every experimental rule: resource, loop, and the five loop rules that report any await, regex, `JSON.parse` or nested loop inside a loop | false |
-| `-o, --output <dir>` | Directory for output files | `.codeevolution/` |
-| `--solutions` | Generate a suggested rewrite for each finding, written into `results.json`. Currently N+1, missing index, payload row limits, blocking I/O and memory leaks; resource leaks get a note on what to check, with no code; a regex that hangs is rewritten only if the new one accepts the same strings, and gets a note otherwise; a finding with no applicable rewrite gets none rather than a template | false |
-| `--json` | Output JSON to stdout only (suppresses console output) | false |
-| `--no-files` | Skip writing output files to disk | false |
-
-**Examples:**
+| `-s, --severity <level>` | Lowest severity to report: `critical\|high\|medium\|low` | `low` |
+| `-c, --category <cat>` | One category: `n1\|blocking-io\|memory\|index\|payload\|redos\|bundle\|dom\|caching\|loop\|resource` | all but `loop` and `resource` |
+| `--experimental` | Also run every rule that is off by default | off |
+| `--solutions` | Add a suggested fix to each finding that has one, in `results.json` | off |
+| `-o, --output <dir>` | Where to write the files | `.codeevolution/` |
+| `--json` | Print the report as JSON and nothing else | off |
+| `--no-files` | Write no files | off |
 
 ```bash
-# Analyze current directory (all rules, all severities)
-code-evolution-lab analyze
+# Several directories as one scan
+code-evolution-lab analyze server/routes server/queues
 
-# Focus on a specific project path
-code-evolution-lab analyze ~/projects/my-app
+# One category, with suggested fixes
+code-evolution-lab analyze . --category n1 --solutions
 
-# Scan several sibling directories as one scope
-code-evolution-lab analyze server/routes server/commands server/queues
-
-# High-severity issues only — ideal for CI gates
-code-evolution-lab analyze . --severity high
-
-# Lists searched or copied once per item (experimental, about half are real)
+# A list searched or copied once per item. About half are real
 code-evolution-lab analyze . --category loop
-
-# Machine-readable output for downstream tools or dashboards
-code-evolution-lab analyze . --json > report.json
-
-# Analyze without writing any files (terminal review only)
-code-evolution-lab analyze . --no-files
 ```
 
----
+Tests, `node_modules` and build output are skipped. `.vue` files are not read.
 
-### `scan` — Capture a performance snapshot
+**Suggested fixes** exist for N+1, missing indexes, payload row limits, blocking I/O, memory leaks and ReDoS. Where no safe rewrite exists you get a note without code, or nothing. Read each one before you use it:
+
+- An N+1 suggestion is an outline, with a placeholder where your batch query goes.
+- A row limit is a cap, not pagination: rows past it stop coming back.
+- A regex is rewritten only if the new one no longer hangs and accepts the same strings. That is proved, except with lookarounds and backreferences, where it is tested.
+
+### `scan` and `compare`
 
 ```bash
-code-evolution-lab scan
+code-evolution-lab scan [paths...]      # save the current findings as .codeevolution/baseline.json
+code-evolution-lab compare [paths...]   # scan again and show what is new and what is gone
 ```
 
-Runs a full analysis and saves the result as a reference snapshot at `.codeevolution/baseline.json`. Use this before making significant changes — refactoring a hot path, migrating a library, or upgrading a framework.
+Use the same paths for both. A finding is recognised by its file, line and title, so one that moves to another line shows up as gone and as new. After an upgrade take a new baseline, because the rules change between versions and `compare` would show that as changes in your code.
 
-The snapshot records your current issue hashes, confidence score, and summary statistics. Later `compare` runs diff against this exact state, so you get a precise, reproducible before/after view.
-
-**Options:**
-
-| Flag | Description | Default |
-|------|-------------|---------|
-| `-o, --output <dir>` | Output directory for the snapshot | `.codeevolution/` |
+### `replay`
 
 ```bash
-# Capture snapshot in default directory
-code-evolution-lab scan
-
-# Capture snapshot in a custom directory
-code-evolution-lab scan --output .diagnostics
+code-evolution-lab replay               # list the studies
+code-evolution-lab replay 04 --quick    # run one, with fewer trials
 ```
 
-**Recommended workflow:** commit `.codeevolution/baseline.json` to your repository so the snapshot travels with your code and CI can always compare against it.
+Runs the original benchmarks of studies 01 to 05 on your machine. 01 and 05 need PostgreSQL. `--quick` shortens 02, 03 and 04. The other studies' benchmarks are in the [study repository](https://github.com/liangk/empirical-study/tree/main/studies).
 
----
+## Rules
 
-### `compare` — Detect regressions or improvements
+42 rules in 11 categories. Severity is a judgement about impact if the finding is real. It says nothing about how likely that is.
 
-```bash
-code-evolution-lab compare
-```
+### N+1
 
-Re-runs the full analysis and compares it against the saved `baseline.json`. The output tells you exactly:
+| Rule | Severity | Reports |
+|---|---|---|
+| `n1/query-in-loop` | medium to critical | A database call made once per item. A method name such as `find` or `get` is not enough: there has to be an ORM import, a query builder or a database handle as well |
 
-- How many new issues were introduced since the snapshot
-- How many issues were resolved
-- Whether the overall confidence score improved or regressed
+**Cost:** for 1,000 items with the database 5 ms away, 5.1 seconds one by one and 52 ms in one query. On the same machine it was 232 ms and 7 ms, which is why it is easy to miss in development.
 
-Exits with code `1` if the score decreased — ideal for failing CI on regressions.
+### Blocking I/O
 
-**Options:**
+| Rule | Severity | Reports |
+|---|---|---|
+| `blocking-io/sync-file-operation` | low to critical | `readFileSync`, `writeFileSync` and the like |
+| `blocking-io/sync-crypto-operation` | low to high | `pbkdf2Sync`, `scryptSync`, `generateKeyPairSync`, `randomBytes` |
+| `blocking-io/sync-zlib-operation` | low to high | `gzipSync`, `inflateSync` and the like |
+| `blocking-io/sync-child-process` | low to high | `execSync`, `spawnSync` |
+| `blocking-io/sync-isolate-execution` | low to high | isolated-vm's `runSync`, `evalSync` and the like |
+| `blocking-io/sync-database-operation` | medium to critical | `querySync`, `executeSync`, `prepareSync` |
 
-| Flag | Description | Default |
-|------|-------------|---------|
-| `-o, --output <dir>` | Directory containing the baseline snapshot | `.codeevolution/` |
+`high` means that a request handler runs the call, directly or within two calls, also through an import. The finding names the handler. Almost everything else is `low`. A synchronous call at startup or in a build script is usually the right choice.
 
-**Example output:**
+**Cost:** in a request handler with 100 connections, `readFileSync` served 3.2 times fewer requests than the async version, and `execSync` 280 times fewer.
 
-```
-Baseline scan comparison
+### Memory
 
-  Previous score: 73/100
-  Current score:  71/100
-  Delta:          -2
-  Unchanged:      40
+| Rule | Severity | Reports |
+|---|---|---|
+| `memory/missing-effect-cleanup` | high | A React effect that adds a listener on `window` or `document`, an interval or an observer that nothing removes |
+| `memory/missing-lifecycle-cleanup` | high | The same in a Vue, Angular or class mount hook |
+| `memory/missing-event-removal` | high | A removal that cannot work: another function, a second `.bind()`, another capture flag |
+| `memory/missing-timer-cleanup` | medium to high | An interval that is never cleared, or not at unmount |
+| `memory/missing-subscription` | high | An Angular subscription to something that outlives the component |
+| `memory/missing-observer-disconnect` | high | An observer on the document, never disconnected |
 
-  New issues (2):
-    HIGH     n1/query-in-loop  src/services/matcher.ts:89
-             Database call inside a loop
+A missing cleanup is a leak only if something that outlives the component holds the registration, and it is made again and again. Both have to be visible in the file. One-shot timeouts and listeners on a component's own elements are not reported.
 
-  Resolved issues (1):
-    ✓ memory/missing-effect-cleanup  src/hooks/useData.ts:45
-```
+### Missing indexes (Prisma)
 
-**Full scan → compare workflow:**
+| Rule | Severity | Reports |
+|---|---|---|
+| `index/missing-fk-index` | high | A foreign key that no index leads with |
+| `index/missing-filter-index` | high | A field in a query's `where` that no index leads with |
+| `index/missing-sort-index` | medium | A field in an `orderBy` that no index leads with |
+| `index/missing-composite` | medium | Several fields filtered together, with no index that leads with all of them |
 
-```bash
-# Step 1: Before refactoring — capture a reference
-code-evolution-lab scan
-git add .codeevolution/baseline.json
-git commit -m "chore: capture performance snapshot"
+Prisma does not index foreign keys for you. In [2,720 public schemas](https://github.com/liangk/empirical-study/tree/main/stories/02-missing-index) the typical one leaves 41% of them without an index.
 
-# Step 2: Make your changes...
+**On MySQL, ignore `missing-fk-index`** unless you use `relationMode = "prisma"`. InnoDB creates that index itself, and the rule doesn't check which database you use. On a table of a few hundred rows a missing index rarely matters.
 
-# Step 3: After refactoring — verify improvement
-code-evolution-lab compare
-# Exit 0 = improved or unchanged
-# Exit 1 = regression introduced
-```
+**Cost:** on a table of a million rows, finding the rows of one foreign key took 41 ms without an index and 0.3 ms with one. That is one table size, on one machine.
 
----
+### Payload
 
-### `replay` — Reproduce study benchmarks locally
+| Rule | Severity | Reports | Real, of those that can be judged |
+|---|---|---|---|
+| `payload/unbounded-query` | medium | A query for a list with no row limit | about 53% |
+| `payload/large-return` | high | The same, returned by a function | about 53% |
+| `payload/api-response` | high | The same, sent to the client by a route, also across files | 19 of 25 |
+| `payload/unbounded-graphql` | high | The same, returned by a GraphQL resolver | Not measured: no findings in our repositories |
+| `payload/deep-include` | medium | Relations loaded three or more levels deep | 43 of 44 |
+| `payload/select-star` | low | `SELECT *` that reaches a database call | 32 of 48 |
 
-```bash
-code-evolution-lab replay [study-number]
-```
+For about half of the row-limit findings nothing in the code says how large the list gets. Think of a user's API keys: no limit, and never many.
 
-Re-runs the exact controlled benchmarks from the underlying empirical studies. This lets you:
+**Cost:** an endpoint sending 10,000 rows took 1.2 seconds on the server and sent 13.7 MB. With a limit of 100 it took 16 ms and sent 139 KB.
 
-- **Verify the evidence** — confirm the measured speedups on your own hardware
-- **Understand the scale** — see at what input sizes the patterns become critical
-- **Use as a learning tool** — run the study, then examine the code and apply the same patterns in your own projects
+### ReDoS
 
-| Study | Topic | Requirements |
-|-------|-------|-------------|
-| `01` | N+1 Query / Missing Index (PostgreSQL) | PostgreSQL running locally |
-| `02` | Blocking I/O patterns | Node.js only |
-| `03` | Memory leak scenarios (React, Vue, Angular, RxJS) | Node.js only |
-| `04` | Loop performance anti-patterns | Node.js only |
-| `05` | Prisma query index impact | PostgreSQL running locally |
+| Rule | Severity | Reports |
+|---|---|---|
+| `redos/dangerous-pattern` | medium to high | A regex whose work explodes on short input. `high` when every extra character multiplies it, as in `(a+)+$` |
+| `redos/regex-user-input` | medium to critical | Such a regex applied to request data. Here slower-growing ones count too |
 
-```bash
-# List all available studies with descriptions
-code-evolution-lab replay
+The rules prove it by counting the steps of a small matcher. They never run your regex. They don't know whether an attacker can reach it, so a finding is a regex that hangs, not a vulnerability. Patterns like `\s+$`, which need tens of thousands of characters, are left out unless they read request data.
 
-# Run Study 03 (Memory Leaks — no DB required)
-code-evolution-lab replay 03
+### Loops (off by default)
 
-# Run Study 04 (Loop Performance — no DB required)
-code-evolution-lab replay 04
+| Rule | Severity | Runs with | Reports |
+|---|---|---|---|
+| `loop/array-scan-in-loop` | medium | `--category loop` | One list searched from the start for every item of another, with `find`, `filter`, `includes` or an inner loop |
+| `loop/accumulator-copy` | medium | `--category loop` | `{ ...acc, [id]: x }`, `[...acc, x]` or `acc.concat(x)` for every item |
+| `loop/sequential-await` | low | `--experimental` | Any `await` in a loop |
+| `loop/nested-loops` | low | `--experimental` | A loop over an unrelated list in a loop |
+| `loop/nested-array-methods` | low | `--experimental` | An array method two or more loops deep |
+| `loop/regex-in-loop` | low | `--experimental` | A `RegExp` made in a loop |
+| `loop/json-parse-in-loop` | low | `--experimental` | `JSON.parse` in a loop |
 
-# Quick mode: reduced trial count for fast validation (~2 min)
-code-evolution-lab replay 04 --quick
+We had set the bar for a default scan at half of the findings real, before scoring. The first two came to 47%, so they stay off. For the other five it was about 4%, and most `await`s in loops are there for a reason.
 
-# Full mode: statistically robust trial count (~10–20 min)
-code-evolution-lab replay 04
-```
+**Cost:** it depends on size. At 10 items a `Map` was 3 times slower than a nested loop, at 100 the same, at 10,000 65 times faster.
 
-Each replay writes a timestamped Markdown report to the local results directory, including benchmark tables, statistical summaries, and the methodology used.
+### Resource leaks (off by default)
 
----
+| Rule | Severity | Reports |
+|---|---|---|
+| `resource/unclosed-connection` | low | A connection with no visible close |
+| `resource/unclosed-stream` | low | A stream with no visible close |
+| `resource/unclosed-file-handle` | low | `fs.open` with no matching close |
 
-## Output Format
+Code that opens such a handle mostly takes care of it, often in another file. Use `--category resource` as a checklist for an audit, not as a list of leaks.
 
-All output is written to `.codeevolution/` by default (override with `--output`):
+### Bundle, DOM and caching (not checked yet)
+
+| Rule | Severity | Reports |
+|---|---|---|
+| `bundle/heavy-package-import` | medium | An import of one of 15 packages listed as heavy. We measured two: lodash is 17.6 times the size of the same function from `lodash-es`, and moment 5.9 times dayjs. The other sizes are rough figures |
+| `bundle/namespace-import` | high | `import * as` of a library that supports tree-shaking. Our benchmark found no difference |
+| `dom/manipulation-in-loop` | medium to high | `innerHTML`, `appendChild` and the like in a loop. Adding to `innerHTML` 1,000 times took 223 ms, against 0.4 ms in one go. `appendChild` showed no difference |
+| `dom/innerhtml-user-input` | critical | `innerHTML` set from something named like user input. It goes by the name, so check where the value comes from |
+| `dom/document-write` | high | `document.write()` |
+| `caching/repeated-expensive-call` | medium | The same call twice in one function |
+| `caching/api-without-cache` | medium | A request in a handler, effect or render function, with no sign of a cache nearby |
+
+## Output
 
 ```
 .codeevolution/
-  results.json           # Full structured findings (machine-readable)
-  hotspots.md            # Human-readable report with code snippets
-  confidence-score.txt   # Overall health score with breakdown
-  baseline.json          # Scan snapshot (created by `scan`)
+  results.json           # every finding
+  hotspots.md            # the same, to read
+  confidence-score.txt   # the score
+  baseline.json          # written by `scan`
 ```
 
-### `results.json` schema
+A finding in `results.json`:
 
 ```json
 {
-  "version": "1.0.0",
-  "timestamp": "2026-02-21T...",
-  "target": "/path/to/project",
-  "summary": {
-    "filesScanned": 1247,
-    "issuesFound": 42,
-    "bySeverity": { "critical": 2, "high": 15, "medium": 25, "low": 0 },
-    "byCategory": { "n1": 21, "blocking-io": 2, "memory": 12, "index": 7 },
-    "confidenceScore": 73
-  },
-  "issues": [
-    {
-      "id": "a1b2c3d4e5f6",
-      "rule": "loop/array-scan-in-loop",
-      "category": "loop",
-      "severity": "medium",
-      "file": "src/services/matcher.ts",
-      "line": 89,
-      "title": "cells is searched from the start for every item",
-      "description": "The loop runs once per item (the rows recordRepo.find() returns), and each pass searches `cells` (the rows cellsRepo.find() returns). ...",
-      "recommendation": "Group `cells` by the compared key into a Map of arrays once, before the loop, and read the group inside it.",
-      "studyReference": "Study 04 BM-04, Loops story",
-      "empiricalSpeedup": "65x at 10,000 items, none at 100",
-      "confidence": 0.5
-    }
-  ]
+  "rule": "loop/array-scan-in-loop",
+  "category": "loop",
+  "severity": "medium",
+  "file": "src/services/matcher.ts",
+  "line": 89,
+  "title": "cells is searched from the start for every item",
+  "recommendation": "Group `cells` by the compared key into a Map of arrays once, before the loop, and read the group inside it.",
+  "studyReference": "Study 04 BM-04, Loops story",
+  "empiricalSpeedup": "65x at 10,000 items, none at 100",
+  "confidence": 0.5
 }
 ```
 
-### Confidence Score
+`empiricalSpeedup` is what a benchmark measured, not a prediction for your code. `confidence` is a weight we set by hand for each rule. It is not the measured share of real findings: that is in the table at the top.
 
-The confidence score (0–100) is **penalty density**: each issue contributes a penalty weighted by severity and by the rule's own confidence, and the total is divided by the number of files scanned. Dividing by scan size is what makes the number comparable between a 300-file package and a 300,000-line monolith, and what makes `compare` able to detect improvement at all — an absolute penalty saturates at zero after roughly twenty-five high-severity findings, which left every non-trivial project sitting at 0 with a permanently flat delta.
+**The score** (0 to 100) adds up the findings, weighted by severity and `confidence`, and divides by the number of files. It is useful for one thing: seeing whether the same project moves. It is not a grade. On 50 open-source applications it runs from 69 to 99, half of them at 94 or more, and we have no evidence that a higher score means faster software.
 
-| Score | Interpretation |
-|-------|---------------|
-| **90–100** | Excellent — no significant anti-patterns detected |
-| **70–89** | Good — minor issues unlikely to impact production at current scale |
-| **50–69** | Needs attention — several patterns with measurable performance impact |
-| **0–49** | Critical — patterns that cause significant degradation at realistic data sizes |
+## In CI
 
-A score of 100 with zero files scanned means nothing was found to scan, not that nothing is wrong. The CLI warns when that happens.
+| Command | Exits with 1 when |
+|---|---|
+| `analyze` | there is a `critical` finding. `--severity high` changes what is reported, not the exit code |
+| `compare` | the score is lower than the baseline's. A few new findings in a large project may not move it |
 
-Track this score over time as a team health metric. A declining score across PRs is an early signal of accruing performance debt.
-
----
-
-## Detection Rules
-
-### Loop Rules (Study 04 — Loop Performance)
-
-All seven are **experimental** and off in a default scan. They were scored on 51 open-source applications: in 1.8.0 the loop rules made 37,230 findings there, and about 4% were a real problem.
-
-`--category loop` runs the two that look for evidence in the file that the lists grow, such as rows from a database. On 25 applications kept apart for scoring they made 51 findings, and 24 were real (47%). They miss most problems where a list comes in as a parameter, because then nothing in the file says how large it is.
-
-| Rule | Severity | What it detects | Measured cost |
-|------|----------|----------------|--------------|
-| `loop/array-scan-in-loop` | medium | `find`, `filter`, `some`, `includes`, `indexOf` or an inner loop that searches one list for every item of another | A `Map` is **65x faster** at 10,000 items, the same at 100, and slower at 10 |
-| `loop/accumulator-copy` | medium | `{ ...acc, [id]: x }`, `[...acc, x]` or `acc.concat(x)` for every item | The copying grows with the square of the number of items |
-
-`--experimental` also runs the five that report the shape of a loop, whatever is in it:
-
-| Rule | Severity | What it detects | When it matters |
-|------|----------|----------------|--------------|
-| `loop/sequential-await` | low | `await` inside a loop | When the passes do not depend on each other, and order, load and stopping at the first failure do not matter |
-| `loop/nested-loops` | low | A loop over an independent list inside a loop | When the inner loop only looks for a match |
-| `loop/nested-array-methods` | low | An array method inside two or more loops | Rarely: it usually walks the item's own children |
-| `loop/regex-in-loop` | low | A `RegExp` made inside a loop | V8 keeps compiled patterns: 1.03x for a literal. A pattern built from loop data is compiled on every pass |
-| `loop/json-parse-in-loop` | low | `JSON.parse()` inside a loop | When the text is the same on every pass |
-
-### Memory Rules (Study 03 — Memory Leaks)
-
-A missing cleanup is a leak only if something that outlives the component holds the registration, and it is made again and again. These rules report one only when both can be read from the file, and when no removal in it can work. One-shot timeouts and listeners on a component's own elements are not reported. `.vue` files are not read.
-
-On the 404 source trees of the Memory Leaks study they report 108 findings, 87 of them real leaks when read by hand (59 in ordinary use, 28 only on an uncommon path). They miss most leaks that need another file to see.
-
-| Rule | Severity | What it detects | Real-world impact |
-|------|----------|----------------|------------------|
-| `memory/missing-effect-cleanup` | high | In a React effect: a listener on `window`/`document`, an interval or an observer that nothing removes | One more stays each time the effect runs, with everything it closes over |
-| `memory/missing-lifecycle-cleanup` | high | The same in a Vue, Angular or class mount hook | One more stays for every instance mounted |
-| `memory/missing-event-removal` | high | A removal that cannot work (another function, a second `.bind()`, another capture flag), or a listener added elsewhere in a component class and never removed | The code looks cleaned up, but every listener stays |
-| `memory/missing-timer-cleanup` | high / medium | An interval never cleared, or cleared only by an event handler and not at unmount (medium) | It runs for ever and keeps the instance |
-| `memory/missing-subscription` | high | In an Angular component: a subscription to a store, `router.events`, the parent route or a service's stream, with no `takeUntil`, `take` or `unsubscribe` | The stream keeps every component that ever subscribed |
-| `memory/missing-observer-disconnect` | high | An observer on `document`, `body` or `<html>` in a component class, never disconnected | The document keeps the observer and its callback |
-
-### Index Rules (Study 05 — Missing Database Indexes)
-
-These patterns are detected from **Prisma schema files** combined with query call-site analysis. Missing indexes at scale produce full table scans that grow linearly with row count — the single most common cause of slow API responses in data-heavy applications.
-
-Prisma does not create indexes for foreign keys — unlike Rails and Django, which do it automatically. A [scan of 2,890 public Prisma schemas](https://github.com/liangk/empirical-study/tree/main/stories/02-missing-index) found the typical one leaves 40% of its foreign keys unindexed.
-
-Coverage follows Postgres: an index serves a column only when that column **leads** it, so `@@index([projectId, createdAt])` covers `projectId` but not `createdAt` alone. `@id`, `@unique`, `@@id` and `@@unique` count as indexes, because they create one. The schema parser agrees with Prisma's own on every model, foreign key and index across 2,961 public schemas.
-
-| Rule | Severity | What it detects | Real-world impact |
-|------|----------|----------------|------------------|
-| `index/missing-fk-index` | high | A foreign key from `@relation(fields: [...])` that no index leads with. A composite foreign key counts once and is covered only by an index leading with all of its columns. Models marked `@@ignore` are skipped | JOIN and cascade operations scan the full child table |
-| `index/missing-filter-index` | high | A field in a query's `where` that no index leads with. Operators (`in`, `gte`, `contains`) and Prisma's compound-key selector (`projectId_email`) are not mistaken for fields, and a multi-field filter fully served by a composite index is not reported | Full table scan on every filtered query — cost grows with row count |
-| `index/missing-sort-index` | medium | A field in an actual `orderBy` that no index leads with | Database sorts the matched rows in memory instead of reading them in index order |
-| `index/missing-composite` | medium | Several fields filtered together with no index leading with all of them | One index is used and the rest are re-checked row by row |
-
-### N+1 Rules (Study 01 — N+1 Query)
-
-| Rule | Severity | What it detects | Measured cost |
-|------|----------|----------------|--------------|
-| `n1/query-in-loop` | medium–critical | ORM/DB call made once per loop iteration. Distinctive ORM method names count on their own; ambiguous ones (`find`, `get`, `query`) need corroboration from an ORM import, a query-builder chain or a database handle, so `Map.get()` and `Array.find(cb)` are not reported | **10–100× slower** at 100K rows vs. a single batched query |
-
-### Blocking I/O Rules (Study 02 — Blocking I/O)
-
-| Rule | Severity | What it detects | Measured cost |
-|------|----------|----------------|--------------|
-| `blocking-io/sync-file-operation` | low–critical | `readFileSync`/`writeFileSync`/etc. blocking the event loop | **5–15× slower** under concurrent load. High in a request handler (critical in a loop), and also when a handler calls the function within two levels, in the same file or through an import; the description names the handler. Low everywhere else. Scripts, `bin/`, examples, benchmarks, codemods, migrations, build config and bundles are not reported |
-| `blocking-io/sync-crypto-operation` | low–high | `pbkdf2Sync`, `scryptSync`, `generateKeyPairSync`, `randomBytes`, `randomFillSync` | Key derivation is deliberately CPU-intensive and blocks for its whole duration. `randomBytes`/`randomFillSync` are low, medium when a handler reaches them; `createHash`/`createHmac` are not reported at all — constructing a hash object does no work |
-| `blocking-io/sync-zlib-operation` | low–high | `gzipSync`, `inflateSync`, `brotliCompressSync` and the other zlib `*Sync` methods | Compression runs on the event loop; for a large buffer it blocks as long as a file read |
-| `blocking-io/sync-child-process` | low–high | `execSync`, `execFileSync`, `spawnSync` | Blocks until the child process exits. Low outside a handler, where it is almost always a CLI or build step |
-| `blocking-io/sync-isolate-execution` | low–high | isolated-vm `runSync`, `applySync`, `evalSync`, ... (files importing isolated-vm) | Runs the isolate on the calling thread until it returns or times out |
-| `blocking-io/sync-database-operation` | medium–critical | driver sync APIs: `querySync`, `executeSync`, `prepareSync` | Blocks all concurrent requests |
-
-### Resource Rules (Study 06 — Resource Leaks)
-
-Experimental: run with `--category resource`.
-
-| Rule | Severity | What it detects | Real-world impact |
-|------|----------|----------------|------------------|
-| `resource/unclosed-connection` | low | DB/socket connection with no apparent close/release | Connection pool exhaustion under load |
-| `resource/unclosed-stream` | low | Read/write stream with no apparent close/destroy | File descriptor leak |
-| `resource/unclosed-file-handle` | low | `fs.open()`/`openSync()` with no matching close | System file-handle exhaustion |
-
-### Bundle Rules (Study 07 — Bundle Bloat)
-
-| Rule | Severity | What it detects | Real-world impact |
-|------|----------|----------------|------------------|
-| `bundle/heavy-package-import` | medium | Import of a known-heavy package (moment, lodash, jquery, etc.) | Adds tens to hundreds of KB to the bundle |
-| `bundle/namespace-import` | high | `import * as` on a tree-shakable package | Pulls in the entire package regardless of usage |
-
-### DOM Rules (Study 08 — DOM Manipulation)
-
-| Rule | Severity | What it detects | Real-world impact |
-|------|----------|----------------|------------------|
-| `dom/manipulation-in-loop` | medium–high | `appendChild`/innerHTML/etc. inside a loop | Repeated reflow/repaint per iteration |
-| `dom/innerhtml-user-input` | critical | `innerHTML` assigned from unsanitized user input | XSS vulnerability |
-| `dom/document-write` | high | `document.write()`/`writeln()` | Blocks HTML parsing |
-
-### Payload Rules (Study 09 — Large Payloads)
-
-| Rule | Severity | What it detects | Real-world impact |
-|------|----------|----------------|------------------|
-| `payload/unbounded-query` | medium | A collection query (ORM finder, knex, TypeORM query builder, Kysely) with no row limit | Loads every matching row as the table grows |
-| `payload/large-return` | high | Function returns unbounded query results directly | Memory pressure and slow responses at scale |
-| `payload/api-response` | high | Unbounded query results sent to the client by a route handler, a Nest controller or a tRPC procedure, traced across files | Response size grows with the table |
-| `payload/unbounded-graphql` | high | Unbounded query results returned by a GraphQL resolver | A list field returns the whole table |
-| `payload/deep-include` | medium | An ORM query loading relations three or more levels deep, with a to-many among them (Prisma schema read when present) | Rows multiply per to-many level |
-| `payload/select-star` | low | A `SELECT *` string that reaches a database call | Every column travels, including wide ones |
-
-### ReDoS Rules (Study 10 — ReDoS)
-
-| Rule | Severity | What it detects | Real-world impact |
-|------|----------|----------------|------------------|
-| `redos/dangerous-pattern` | medium–high | A regex whose work explodes on short input. High when each extra character multiplies it (`(a+)+$`, `(a\|a)*$`), medium when a couple of thousand characters are enough (`.*a.*b.*c`). Proved by counting the steps of a small matcher, never by running the regex | The thread is busy for seconds or longer. A plain alternation such as `(view\|edit)` is not reported, and neither is `\s+$`, which needs tens of thousands of characters |
-| `redos/regex-user-input` | medium–critical | Such a regex applied to request data (`req.body`, `req.query`, ...), directly or through one variable. Here the kind that needs up to 100,000 characters counts too, as medium | One request can hang the server. A safe regex on request data is not reported |
-
-### Caching Rules (Study 11 — Caching)
-
-| Rule | Severity | What it detects | Real-world impact |
-|------|----------|----------------|------------------|
-| `caching/repeated-expensive-call` | medium | The same expensive call repeated in one function | Wasted redundant network/DB round-trips |
-| `caching/api-without-cache` | medium | fetch/axios/DB call in a hot path (render/handler/effect) with no cache indicator nearby | Uncached calls add latency to every invocation |
-
----
-
-## CI Integration
-
-### Exit Codes
-
-| Code | Meaning |
-|------|---------|
-| `0` | No issues at or above the reporting threshold; or score held / improved vs. baseline |
-| `1` | Issues found at or above threshold; or confidence score decreased vs. baseline |
-
-### GitHub Actions (recommended)
-
-Use the dedicated [`code-evolution-action`](../github-action/) for pull request integration. It automatically:
-
-- Scans only the files changed in the PR
-- Compares against the committed baseline snapshot
-- Posts a structured comment directly on the PR with new issues, resolved issues, and score delta
-- Sets a pass/fail check status based on your configured severity threshold
-
-See [`packages/github-action/`](../github-action/) for setup instructions.
-
-### Generic CI pipeline
+To fail on something narrower, read the JSON. This stops on any N+1:
 
 ```yaml
-# .github/workflows/diagnostics.yml
-steps:
-  - uses: actions/checkout@v4
-
-  - name: Install dependencies
-    run: npm ci
-
-  - name: Analyze for high-severity issues
-    run: npx code-evolution-lab analyze . --severity high --json > report.json
-
-  - name: Fail if score regressed since last snapshot
-    run: npx code-evolution-lab compare || (echo "Performance score decreased — review new issues" && exit 1)
-
-  - name: Upload report artifact
-    uses: actions/upload-artifact@v4
-    with:
-      name: code-evolution-report
-      path: .codeevolution/
+- run: npx code-evolution-lab analyze . --category n1 --json --no-files > n1.json || true
+- run: node -e "const n = require('./n1.json').issues.length; if (n) { console.error(n + ' N+1 queries'); process.exit(1); }"
 ```
 
-**Recommended CI setup for teams:**
+Choose rules you'd trust to stop a colleague's work. By the table above, that means N+1, ReDoS and memory leaks.
 
-1. Run `code-evolution-lab scan` locally and commit `.codeevolution/baseline.json` to the repo
-2. Add the `compare` step to your CI pipeline
-3. Any PR that introduces new high-severity issues or drops the confidence score will fail the check automatically
+For pull requests there is a [GitHub Action](https://github.com/liangk/code-evolution-lab/tree/main/packages/github-action), which reports only on the files that changed.
 
----
+## When we were wrong
 
-## Empirical Research Backing
+Checking our own studies changed a lot of what we had published. The articles keep their original text, with a correction at the top.
 
-`code-evolution-lab` is built on top of 11 completed empirical studies published in [`liangk/empirical-study`](https://github.com/liangk/empirical-study). Across the completed studies, the methodology combines controlled benchmark experiments, static analysis evaluation, and real-world corpus scans.
+| Study | Published | After checking |
+|---|---|---|
+| 02 Blocking I/O | 10,609 calls, about 7% in request paths | About 3% block other work |
+| 03 Memory leaks | 55,864 missing cleanups | About 3.5% are leaks |
+| 04 Loops | 2,238 anti-patterns in JavaScript | 31% don't run once per pass of a loop, and the detector could not see the nested loop the study measured |
+| 09 Large payloads | 52,010 findings | 12.7% are database calls at all |
+| 10 ReDoS | 9,528 patterns | The detector reported any group with a `\|` in it |
 
-| Study | Topic | Key finding |
-|-------|-------|------------|
-| Study 01 | N+1 Query / Missing Index | Indexed lookups 10–100× faster than unindexed full table scans at 100K rows |
-| Study 02 | Blocking I/O | Sequential blocking calls 5–15× slower than async equivalents under load |
-| Study 03 | Memory Leaks | Missing cleanup causes heap to grow proportionally with component mount count |
-| Study 04 | Loop Performance | Searching a list for every item is 64× slower than a `Map` at 10,000 items; few loops in applications are that large |
-| Study 05 | Prisma Missing Index | Missing composite indexes add full-table-scan cost to every filtered query |
-| Study 06 | Resource Leaks | Unclosed connections/streams/handles exhaust system resources under sustained load |
-| Study 07 | Bundle Bloat | Heavy dependencies and namespace imports add tens to hundreds of KB per bundle |
-| Study 08 | DOM Manipulation | Unbatched DOM writes in loops trigger repeated reflow/repaint |
-| Study 09 | Large Payloads | Unbounded queries return far more data than clients need, adding network cost |
-| Study 10 | ReDoS | Nested-quantifier regex patterns can hang on crafted input (catastrophic backtracking) |
-| Study 11 | Caching | Uncached hot-path calls repeat identical work on every invocation |
+Studies 07, 08 and 11 (bundle, DOM, caching) have not been checked this way.
 
-Raw data, methodology, and benchmark code are available in the [empirical-study repository](https://github.com/liangk/empirical-study). Use `code-evolution-lab replay` to run any study benchmark locally.
-
----
+If a rule is wrong on your code, [open an issue](https://github.com/liangk/code-evolution-lab/issues) with the snippet. Many of the tests in this repository began as a wrong finding.
 
 ## Links
 
-- **npm:** [npmjs.com/package/code-evolution-lab](https://www.npmjs.com/package/code-evolution-lab)
-- **GitHub Action:** [`packages/github-action/`](../github-action/)
-- **Research:** [github.com/liangk/empirical-study](https://github.com/liangk/empirical-study)
-- **Publication:** [stackinsight.dev](https://stackinsight.dev)
-- **Tool:** [codeevolutionlab.com](https://codeevolutionlab.com)
+- [Studies, criteria, labels and scripts](https://github.com/liangk/empirical-study)
+- [Articles](https://stackinsight.dev)
+- [Changelog](https://github.com/liangk/code-evolution-lab/blob/main/packages/cli/CHANGELOG.md)
+- [`@code-evolution/core-engine`](https://www.npmjs.com/package/@code-evolution/core-engine), the engine as a library
+
+MIT
