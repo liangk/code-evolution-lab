@@ -7,6 +7,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-30
+
 The ReDoS rules were rebuilt against every regex in the 313 repositories of the
 ReDoS study (Study 10's corpus), each tested in V8.
 
@@ -18,6 +20,8 @@ ReDoS study (Study 10's corpus), each tested in V8.
   `regex-user-input` is `critical` only for an exponential regex on request data.
 - **`redos/regex-user-input` no longer reports safe regexes.** It used to report any
   regex near a name such as `data` or `input`.
+- **The GitHub Action fails on fewer ReDoS findings by default**, since it fails on
+  `critical`. Set `fail-on: high` to stop on any exponential regex.
 
 ### Changed
 
