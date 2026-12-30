@@ -7420,12 +7420,19 @@ exports.payloadRules = [
 "use strict";
 
 /**
- * ReDoS rules — derived from Study 10 (redos-detector.ts)
+ * ReDoS rules — derived from Study 10, rebuilt in Stage 2 of the ReDoS story
+ * (empirical-study/stories/07-redos).
  *
- * Detects 2 anti-patterns using pattern text analysis (no AST needed for the
- * regex itself, only to locate RegExpLiteral/RegExp() nodes and call sites):
- *   redos/dangerous-pattern  — nested quantifiers or high complexity score (catastrophic backtracking risk)
- *   redos/regex-user-input   — regex method applied to a value that looks like user input
+ *   redos/dangerous-pattern  — a regex whose work explodes with the length of its input
+ *   redos/regex-user-input   — such a regex, applied to data from a request
+ *
+ * What counts as explosive is worked out in regex-backtracking.ts and has been checked
+ * against V8. Most regexes that can be made slow need tens of thousands of characters
+ * (`/\s+$/`), so by itself a pattern is reported only if a few thousand are enough. On
+ * request data, which can be that long, the slower kind is reported too.
+ *
+ * Before that, dangerous-pattern matched shapes in the pattern's text, and
+ * regex-user-input reported every regex near a name like `data`, safe or not.
  */
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
@@ -7433,150 +7440,171 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.redosRules = void 0;
 const traverse_1 = __importDefault(__nccwpck_require__(8254));
+const regex_backtracking_1 = __nccwpck_require__(3784);
 const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
-const USER_INPUT_INDICATORS = new Set(['req', 'request', 'body', 'query', 'params', 'input', 'data', 'user']);
-/**
- * Catastrophic backtracking needs *ambiguity* — two ways for the engine to
- * match the same input, multiplied by a quantifier. Three structures produce
- * it, and nothing else in a regex's surface text does:
- *
- *   1. A nested quantifier: `(a+)+`, `(a*)*`. The classic case.
- *   2. Two unbounded quantifiers over the same character class next to each
- *      other: `.*.*`, `\w+\w+`. The engine has to try every split point.
- *   3. A quantified group containing alternation: `(a|ab)+`. Alternatives that
- *      can match the same text give the engine a choice to backtrack through.
- *
- * The previous version scored regex *complexity* instead: two points per
- * quantifier, two per group, three per alternation branch, report above ten.
- * That measures length, not backtracking. A flat anchored alternation like
- * `/^(chunk|chunked|batch|batches|partition)$/` scored 17 and was reported as
- * a ReDoS vulnerability despite matching in linear time — this package's own
- * constants produced 28 such findings, every one of them wrong.
- *
- * Length is not risk. Only these three structures are reported now.
- */
-const NESTED_QUANTIFIER = [
-    /\(\.\*\)\+/, /\(\.\+\)\+/, /\([^)]*\+\)\+/, /\([^)]*\*\)\+/,
-    /\([^)]*\+\)\*/, /\([^)]*\*\)\*/, /\(\[.*?\]\+\)\+/, /\(\[.*?\]\*\)\+/,
-    /\(\.\*\?\)\+/, /\(\.\+\?\)\+/,
-];
-/** `.*.*`, `\w+\w+`, `[a-z]+[a-z]*` — same class, both unbounded. */
-const REPEATED_SAME_CLASS = /(\.|\\w|\\d|\\s|\\S|\\D|\\W|\[[^\]]+\])\s*[+*]\s*\1\s*[+*]/;
-/** `(a|ab)+` — alternation inside something quantified. */
-const QUANTIFIED_ALTERNATION = /\([^()]*\|[^()]*\)\s*(?:[+*]|\{\d+,\})/;
+/** Longest input at which a pattern is reported on its own, and on request data (Express's JSON limit is 100 kB). */
+const SHORT = 2000;
+const BODY = 100000;
+// Code that does not run in a product, as in the resource and memory rules.
+const NOT_PRODUCT_PATH = new RegExp([
+    String.raw `(^|/)(test|tests|__tests__|spec|specs|__mocks__|__fixtures__|fixtures|cypress|e2e|integration-tests?|test-utils?)(/|$)`,
+    String.raw `[._-](test|spec|e2e|stories|bench)\.[cm]?[jt]sx?$`,
+    String.raw `(^|/)(examples?|samples?|sandbox|playground|benchmarks?|demos?|docs?|website)(/|$)`,
+    String.raw `(^|/)(scripts|bin|vendors?|third[_-]?party|\.[^/]+)(/|$)|\.min\.[cm]?js$`,
+    String.raw `(^|/)(gulpfile|gruntfile|[\w.-]+\.config)\.[cm]?[jt]s$`,
+].join('|'), 'i');
+function looksMinified(content) {
+    return content.length > 5000 && content.split('\n').some((l) => l.length > 1000);
+}
 function snippetAt(code, line) {
     return (code.split('\n')[line - 1] ?? '').trim().slice(0, 120);
 }
-function backtrackingRisk(pattern) {
-    if (NESTED_QUANTIFIER.some(p => p.test(pattern)))
-        return 'nested-quantifier';
-    if (REPEATED_SAME_CLASS.test(pattern))
-        return 'repeated-class';
-    if (QUANTIFIED_ALTERNATION.test(pattern))
-        return 'quantified-alternation';
-    return null;
-}
-const RISK_DETAIL = {
-    'nested-quantifier': {
-        severity: 'critical',
-        confidence: 0.85,
-        why: 'contains a nested quantifier, the classic catastrophic-backtracking shape',
-    },
-    'repeated-class': {
-        severity: 'high',
-        confidence: 0.7,
-        why: 'repeats the same character class with two unbounded quantifiers, so the engine must try every split point',
-    },
-    'quantified-alternation': {
-        severity: 'medium',
-        confidence: 0.5,
-        why: 'quantifies a group containing alternation; if the branches can match the same text the engine can backtrack through every combination',
-    },
-};
-function analyzeRegex(pattern, flags, loc, content, filePath, issues) {
-    const kind = backtrackingRisk(pattern);
-    if (!kind)
-        return;
-    const { severity, confidence, why } = RISK_DETAIL[kind];
-    issues.push({
-        id: '', rule: 'redos/dangerous-pattern', category: 'redos', severity,
-        file: filePath, line: loc.line, column: loc.column,
-        title: 'Potential ReDoS vulnerability',
-        description: `Regex /${pattern}/${flags} ${why}.`,
-        snippet: snippetAt(content, loc.line),
-        recommendation: 'Avoid nested quantifiers like (a+)+; make alternation branches mutually exclusive; replace .* with a specific character class; cap input length before matching.',
-        studyReference: 'Study 10',
-        confidence,
+const REQUEST = new Set(['req', 'request', 'ctx']);
+const REQUEST_DATA = new Set(['body', 'rawBody', 'query', 'querystring', 'params', 'headers', 'cookies', 'url', 'originalUrl', 'path', 'hostname', 'search']);
+const REQUEST_GETTERS = new Set(['get', 'header', 'param']);
+/** `const` and friends, by name; null when a name is declared more than once in the file. */
+function collectBindings(ast) {
+    const out = Object.create(null);
+    const put = (name, node) => { out[name] = name in out ? null : { node }; };
+    (0, traverse_1.default)(ast, {
+        noScope: true,
+        VariableDeclarator(p) {
+            const { id, init } = p.node;
+            if (id.type === 'Identifier')
+                put(id.name, init);
+            else if (id.type === 'ObjectPattern')
+                for (const x of id.properties)
+                    if (x.value?.type === 'Identifier')
+                        put(x.value.name, init);
+        },
+        Function(p) { for (const x of p.node.params)
+            if (x.type === 'Identifier')
+                put(x.name, null); },
     });
+    return out;
 }
-function looksLikeUserInput(node) {
-    if (!node)
+/** Is this value read from a request? Follows one variable. */
+function isRequestData(node, bindings, hops = 1) {
+    let n = node;
+    for (;;) {
+        if (!n)
+            return false;
+        if (n.type === 'LogicalExpression' || n.type === 'BinaryExpression')
+            return isRequestData(n.left, bindings, hops) || isRequestData(n.right, bindings, hops);
+        if (['TSAsExpression', 'TSNonNullExpression', 'ParenthesizedExpression', 'AwaitExpression'].includes(n.type)) {
+            n = n.expression ?? n.argument;
+            continue;
+        }
+        if (n.type === 'CallExpression' || n.type === 'OptionalCallExpression') {
+            const c = n.callee;
+            if (c.type === 'Identifier' && c.name === 'String') {
+                n = n.arguments[0];
+                continue;
+            }
+            if (!c.object)
+                return false;
+            if (c.object.type === 'Identifier' && REQUEST.has(c.object.name) && REQUEST_GETTERS.has(c.property.name))
+                return true;
+            n = c.object; // req.body.name.trim()
+            continue;
+        }
+        if (n.type === 'MemberExpression' || n.type === 'OptionalMemberExpression') {
+            const o = n.object;
+            const root = (o.type === 'Identifier' && REQUEST.has(o.name)) || (o.property && REQUEST.has(o.property.name));
+            if (root && REQUEST_DATA.has(n.property.name))
+                return true;
+            n = o;
+            continue;
+        }
+        if (n.type === 'Identifier' && hops > 0)
+            return isRequestData(bindings[n.name]?.node, bindings, hops - 1);
         return false;
-    if (node.type === 'Identifier' && USER_INPUT_INDICATORS.has(node.name))
-        return true;
-    if (node.type === 'MemberExpression') {
-        const objName = node.object?.name;
-        const propName = node.property?.name;
-        if (USER_INPUT_INDICATORS.has(objName))
-            return true;
-        if (['body', 'query', 'params', 'input'].includes(propName))
-            return true;
-        return looksLikeUserInput(node.object);
     }
-    return false;
 }
+/** Pattern and flags of a regex literal or a RegExp() with constant arguments. */
+function regexOf(node) {
+    if (node?.type === 'RegExpLiteral')
+        return { pattern: node.pattern, flags: node.flags };
+    if ((node?.type !== 'NewExpression' && node?.type !== 'CallExpression') || node.callee?.name !== 'RegExp')
+        return null;
+    const [p, f] = node.arguments;
+    const text = (a) => (a?.type === 'StringLiteral' ? a.value : a?.type === 'TemplateLiteral' && !a.expressions.length ? a.quasis[0].value.cooked : null);
+    const pattern = p?.type === 'RegExpLiteral' ? p.pattern : text(p);
+    const flags = f ? text(f) : p?.type === 'RegExpLiteral' ? p.flags : '';
+    return pattern === null || flags === null ? null : { pattern, flags };
+}
+const HOW = {
+    exponential: 'can read the same text in more than one way inside a repeated part, so every extra character multiplies the work',
+    polynomial: 'has several repeated parts that can match the same text, so the engine tries every way to divide it between them',
+};
+function about(n) {
+    const size = Math.pow(10, Math.max(1, Math.floor(Math.log10(n))));
+    return (Math.ceil(n / size) * size).toLocaleString('en-US');
+}
+const ADVICE = {
+    exponential: 'Give each text only one way to match: do not repeat a group that itself starts or ends with a repeat, as in (a+)+, and do not let alternatives overlap, as in (a|a)*. Limiting the length of the input does not help here, because a short text is enough.',
+    polynomial: 'Let neighbouring repeats match different characters, for example [^,]* in place of .* before a comma, or cap the length of the input before matching.',
+};
+const REGEX_METHODS = new Set(['test', 'exec']);
+const STRING_METHODS = new Set(['match', 'matchAll', 'replace', 'replaceAll', 'search', 'split']);
 function detectRedosIssues(filePath, content, ast) {
-    if (!ast)
+    if (!ast || NOT_PRODUCT_PATH.test(filePath.replace(/\\/g, '/')) || looksMinified(content))
         return [];
     const issues = [];
+    const report = (node, regex, found, method) => {
+        const loc = node.loc?.start;
+        if (!loc)
+            return;
+        const shown = regex.pattern.length > 120 ? `${regex.pattern.slice(0, 120)}...` : regex.pattern;
+        const short = found.kind === 'exponential' || found.hangsAt <= SHORT;
+        issues.push({
+            id: '', rule: method ? 'redos/regex-user-input' : 'redos/dangerous-pattern', category: 'redos',
+            severity: method ? (found.kind === 'exponential' ? 'critical' : short ? 'high' : 'medium') : found.kind === 'exponential' ? 'high' : 'medium',
+            file: filePath, line: loc.line, column: loc.column,
+            title: method ? 'Slow regex applied to request data' : 'Regex with runaway backtracking',
+            description: `Regex /${shown}/${regex.flags} ${HOW[found.kind]}. ${method ? `'${method}()' applies it to data from a request. ` : ''}About ${about(found.hangsAt)} characters of the wrong text keep it busy for a second.`,
+            snippet: snippetAt(content, loc.line),
+            recommendation: ADVICE[found.kind],
+            studyReference: 'Study 10',
+            confidence: found.kind === 'exponential' ? 0.95 : short ? 0.9 : 0.7,
+        });
+    };
     try {
+        let bindings = null;
+        const names = () => (bindings ?? (bindings = collectBindings(ast)));
+        const onRequest = new Set(); // regexes already reported with their input
         (0, traverse_1.default)(ast, {
             noScope: true,
-            RegExpLiteral(path) {
-                const loc = path.node.loc?.start;
-                if (!loc)
+            'CallExpression|OptionalCallExpression'(path) {
+                const { callee, arguments: args } = path.node;
+                const method = callee?.property?.name;
+                const onRegex = REGEX_METHODS.has(method);
+                if (!onRegex && !STRING_METHODS.has(method))
                     return;
-                analyzeRegex(path.node.pattern, path.node.flags, loc, content, filePath, issues);
+                const [regexNode, input] = onRegex ? [callee.object, args[0]] : [args[0], callee.object];
+                const held = regexNode?.type === 'Identifier' ? names()[regexNode.name]?.node : regexNode;
+                const regex = regexOf(held);
+                if (!regex || !isRequestData(input, names()))
+                    return;
+                const found = (0, regex_backtracking_1.findBacktracking)(regex.pattern, regex.flags);
+                if (!found || (found.kind === 'polynomial' && found.hangsAt > BODY))
+                    return;
+                onRequest.add(held);
+                report(path.node, regex, found, method);
             },
-            NewExpression(path) {
-                if (path.node.callee?.name !== 'RegExp')
-                    return;
-                const loc = path.node.loc?.start;
-                if (!loc)
-                    return;
-                const patternArg = path.node.arguments?.[0];
-                const flagsArg = path.node.arguments?.[1];
-                const pattern = patternArg?.type === 'StringLiteral' ? patternArg.value : '';
-                const flags = flagsArg?.type === 'StringLiteral' ? flagsArg.value : '';
-                if (pattern)
-                    analyzeRegex(pattern, flags, loc, content, filePath, issues);
-            },
-            CallExpression(path) {
+        });
+        (0, traverse_1.default)(ast, {
+            noScope: true,
+            'RegExpLiteral|NewExpression|CallExpression'(path) {
                 const node = path.node;
-                const methodName = node.callee?.property?.name;
-                const loc = node.loc?.start;
-                if (!loc || !['match', 'test', 'exec', 'replace', 'replaceAll', 'search', 'split'].includes(methodName))
+                if (onRequest.has(node) || (node.type === 'RegExpLiteral' && path.parent.callee?.name === 'RegExp'))
                     return;
-                // `str.split(',')` and `str.replace('a', 'b')` take strings, not
-                // regexes, and cannot backtrack at all.
-                if (['replace', 'replaceAll', 'split'].includes(methodName)) {
-                    const first = node.arguments?.[0];
-                    if (!first || first.type === 'StringLiteral' || first.type === 'TemplateLiteral')
-                        return;
-                }
-                const target = methodName === 'test' || methodName === 'exec' ? node.arguments?.[0] : node.callee?.object;
-                if (looksLikeUserInput(target)) {
-                    issues.push({
-                        id: '', rule: 'redos/regex-user-input', category: 'redos', severity: 'high',
-                        file: filePath, line: loc.line, column: loc.column,
-                        title: 'Regex applied to user input',
-                        description: `'${methodName}()' applies a regex to what looks like untrusted user input. Malicious input could trigger catastrophic backtracking.`,
-                        snippet: snippetAt(content, loc.line),
-                        recommendation: 'Validate and cap input length before running regex operations on user-supplied data.',
-                        studyReference: 'Study 10',
-                        confidence: 0.55,
-                    });
-                }
+                const regex = regexOf(node);
+                if (!regex)
+                    return;
+                const found = (0, regex_backtracking_1.findBacktracking)(regex.pattern, regex.flags);
+                if (found && (found.kind === 'exponential' || found.hangsAt <= SHORT))
+                    report(node, regex, found, null);
             },
         });
     }
@@ -7587,15 +7615,635 @@ function detectRedosIssues(filePath, content, ast) {
 }
 exports.redosRules = [
     {
-        id: 'redos/dangerous-pattern', name: 'Dangerous Regex Pattern', category: 'redos', severity: 'critical',
+        id: 'redos/dangerous-pattern', name: 'Dangerous Regex Pattern', category: 'redos', severity: 'high',
         filePatterns: JS_PATTERNS, needsAst: true, detect: detectRedosIssues,
     },
     {
-        id: 'redos/regex-user-input', name: 'Regex on User Input', category: 'redos', severity: 'high',
+        id: 'redos/regex-user-input', name: 'Slow Regex on Request Data', category: 'redos', severity: 'critical',
         filePatterns: JS_PATTERNS, needsAst: true, detect: detectRedosIssues,
     },
 ];
 //# sourceMappingURL=redos-rules.js.map
+
+/***/ }),
+
+/***/ 3784:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+/**
+ * Does a regex backtrack out of control?
+ *
+ * Built in Stage 2 of the ReDoS story (empirical-study/stories/07-redos), where the
+ * rule that matched shapes in the pattern's text was right about a third of the time.
+ * This one works in two steps:
+ *
+ *   1. Candidates. The pattern is parsed into the positions that consume a character
+ *      and which position can follow which. Two ways to read the same text and come
+ *      back to the same position is exponential; several loops in a row over the same
+ *      character is polynomial. Both give a text to repeat.
+ *   2. Proof. A small backtracking matcher runs the pattern on that text and counts
+ *      its steps, with a budget. Only growth it has counted is reported, so anchors,
+ *      lookaheads and loops that can never fail need no special cases in step 1.
+ *
+ * Nothing here runs the regex itself, so a scan cannot hang on what it is looking for.
+ * A pattern this cannot parse (the `v` flag's set operations) is not reported.
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.findBacktracking = findBacktracking;
+// ---------------------------------------------------------------- parser
+const DIGIT = [[48, 57]];
+const WORD = [[48, 57], [65, 90], [95, 95], [97, 122]];
+const SPACE = [[9, 13], [32, 32], [160, 160], [0x1680, 0x1680], [0x2000, 0x200a], [0x2028, 0x2029], [0x202f, 0x202f], [0x205f, 0x205f], [0x3000, 0x3000], [0xfeff, 0xfeff]];
+const NEWLINE = [[10, 10], [13, 13], [0x2028, 0x2029]];
+function invert(set) {
+    const out = [];
+    let at = 0;
+    for (const [a, b] of [...set].sort((x, y) => x[0] - y[0])) {
+        if (a > at)
+            out.push([at, a - 1]);
+        at = Math.max(at, b + 1);
+    }
+    if (at <= 0xffff)
+        out.push([at, 0xffff]);
+    return out;
+}
+const properties = new Map();
+function property(escape) {
+    if (!properties.has(escape)) {
+        const re = new RegExp(escape, 'u');
+        const set = [];
+        for (let c = 0; c <= 0xffff; c++) {
+            if (!re.test(String.fromCharCode(c)))
+                continue;
+            const last = set[set.length - 1];
+            if (last && last[1] === c - 1)
+                last[1] = c;
+            else
+                set.push([c, c]);
+        }
+        properties.set(escape, set);
+    }
+    return properties.get(escape);
+}
+class Parser {
+    constructor(s, flags) {
+        this.s = s;
+        this.flags = flags;
+        this.at = 0;
+        this.groups = 0;
+        this.names = new Map();
+        this.chars = [];
+        if (flags.includes('v'))
+            throw new Error('v flag');
+    }
+    parse() {
+        const n = this.alt();
+        if (this.at < this.s.length)
+            throw new Error('unbalanced');
+        return n;
+    }
+    has(x) {
+        if (!this.s.startsWith(x, this.at))
+            return false;
+        this.at += x.length;
+        return true;
+    }
+    char(set) {
+        const n = { t: 'char', set, id: this.chars.length };
+        this.chars.push(n);
+        return n;
+    }
+    alt() {
+        const of = [this.seq()];
+        while (this.has('|'))
+            of.push(this.seq());
+        return of.length === 1 ? of[0] : { t: 'alt', of };
+    }
+    seq() {
+        const of = [];
+        while (this.at < this.s.length && this.s[this.at] !== '|' && this.s[this.at] !== ')')
+            of.push(this.quantified(this.atom()));
+        return of.length === 1 ? of[0] : { t: 'seq', of };
+    }
+    quantified(of) {
+        let min, max;
+        if (this.has('*'))
+            [min, max] = [0, Infinity];
+        else if (this.has('+'))
+            [min, max] = [1, Infinity];
+        else if (this.has('?'))
+            [min, max] = [0, 1];
+        else {
+            const m = /^\{(\d+)(?:(,)(\d*))?\}/.exec(this.s.slice(this.at, this.at + 24));
+            if (!m)
+                return of;
+            this.at += m[0].length;
+            min = Number(m[1]);
+            max = !m[2] ? min : m[3] ? Number(m[3]) : Infinity;
+        }
+        return { t: 'rep', min, max, lazy: this.has('?'), of };
+    }
+    atom() {
+        if (this.has('('))
+            return this.group();
+        if (this.has('['))
+            return this.char(this.set());
+        if (this.has('^'))
+            return { t: 'assert', k: '^' };
+        if (this.has('$'))
+            return { t: 'assert', k: '$' };
+        if (this.has('.'))
+            return this.char(this.flags.includes('s') ? [[0, 0xffff]] : invert(NEWLINE));
+        if (this.has('\\')) {
+            const c = this.s[this.at];
+            if (c === 'b' || c === 'B') {
+                this.at++;
+                return { t: 'assert', k: c };
+            }
+            const number = /^[1-9]\d*/.exec(this.s.slice(this.at, this.at + 4));
+            if (number) {
+                this.at += number[0].length;
+                return { t: 'back', ref: Number(number[0]) };
+            }
+            const name = c === 'k' && /^k<([^>]+)>/.exec(this.s.slice(this.at));
+            if (name) {
+                this.at += name[0].length;
+                return { t: 'back', ref: name[1] };
+            }
+            return this.char(this.escape());
+        }
+        const c = this.s.charCodeAt(this.at++);
+        return this.char([[c, c]]);
+    }
+    group() {
+        let wrap;
+        if (this.has('?:'))
+            wrap = (of) => of;
+        else if (this.has('?='))
+            wrap = (of) => ({ t: 'look', behind: false, not: false, of });
+        else if (this.has('?!'))
+            wrap = (of) => ({ t: 'look', behind: false, not: true, of });
+        else if (this.has('?<='))
+            wrap = (of) => ({ t: 'look', behind: true, not: false, of });
+        else if (this.has('?<!'))
+            wrap = (of) => ({ t: 'look', behind: true, not: true, of });
+        else {
+            const n = ++this.groups;
+            const name = /^\?<([^>]+)>/.exec(this.s.slice(this.at));
+            if (name) {
+                this.at += name[0].length;
+                this.names.set(name[1], n);
+            }
+            else if (this.s[this.at] === '?')
+                throw new Error('modifiers');
+            wrap = (of) => ({ t: 'group', n, of });
+        }
+        const of = this.alt();
+        if (!this.has(')'))
+            throw new Error('unbalanced');
+        return wrap(of);
+    }
+    /** After a backslash, outside or inside a class. */
+    escape() {
+        const c = this.s[this.at++];
+        switch (c) {
+            case 'd': return DIGIT;
+            case 'D': return invert(DIGIT);
+            case 'w': return WORD;
+            case 'W': return invert(WORD);
+            case 's': return SPACE;
+            case 'S': return invert(SPACE);
+            case 'n': return [[10, 10]];
+            case 'r': return [[13, 13]];
+            case 't': return [[9, 9]];
+            case 'v': return [[11, 11]];
+            case 'f': return [[12, 12]];
+            case '0': return [[0, 0]];
+            case 'c': {
+                const x = this.s.charCodeAt(this.at++) % 32;
+                return [[x, x]];
+            }
+            case 'p':
+            case 'P': {
+                const m = this.flags.includes('u') && /^\{[^}]+\}/.exec(this.s.slice(this.at));
+                if (m) {
+                    this.at += m[0].length;
+                    return property(`\\${c}${m[0]}`);
+                }
+                break;
+            }
+            case 'x':
+            case 'u': {
+                const m = (c === 'x' ? /^([\da-f]{2})/i : /^(?:\{([\da-f]+)\}|([\da-f]{4}))/i).exec(this.s.slice(this.at, this.at + 12));
+                if (m) {
+                    this.at += m[0].length;
+                    const x = Math.min(parseInt(m[1] ?? m[2], 16), 0xffff);
+                    return [[x, x]];
+                }
+                break;
+            }
+            case undefined: throw new Error('trailing backslash');
+        }
+        const x = c.charCodeAt(0);
+        return [[x, x]];
+    }
+    set() {
+        const not = this.has('^');
+        const out = [];
+        const one = () => {
+            if (this.at >= this.s.length)
+                throw new Error('open class');
+            if (this.has('\\')) {
+                if (this.has('b'))
+                    return [[8, 8]];
+                return this.escape();
+            }
+            const c = this.s.charCodeAt(this.at++);
+            return [[c, c]];
+        };
+        while (!this.has(']')) {
+            const a = one();
+            const range = a.length === 1 && a[0][0] === a[0][1] && this.s[this.at] === '-' && this.s[this.at + 1] !== ']';
+            if (!range) {
+                out.push(...a);
+                continue;
+            }
+            this.at++;
+            const b = one();
+            if (b.length === 1 && b[0][0] === b[0][1])
+                out.push([a[0][0], b[0][0]]);
+            else
+                out.push(...a, [45, 45], ...b);
+        }
+        return not ? invert(out) : out;
+    }
+}
+const inSet = (set, c) => set.some(([a, b]) => c >= a && c <= b);
+function accepts(set, c, ignoreCase) {
+    if (inSet(set, c))
+        return true;
+    if (!ignoreCase)
+        return false;
+    const s = String.fromCharCode(c);
+    return inSet(set, s.toLowerCase().charCodeAt(0)) || inSet(set, s.toUpperCase().charCodeAt(0));
+}
+// ---------------------------------------------------------------- step 1: candidates
+const MAX_POSITIONS = 160;
+class Graph {
+    constructor(root) {
+        /** follow.get(p) maps the next position to the number of ways to get there. */
+        this.follow = [];
+        this.sets = [];
+        this.first = [];
+        this.first = this.add(root).first;
+    }
+    link(from, to) {
+        for (const p of from)
+            for (const q of to)
+                this.follow[p].set(q, Math.min(2, (this.follow[p].get(q) || 0) + 1));
+    }
+    add(n) {
+        switch (n.t) {
+            case 'char': {
+                const p = this.sets.push(n.set) - 1;
+                if (p >= MAX_POSITIONS)
+                    throw new Error('too long');
+                this.follow.push(new Map());
+                return { first: [p], last: [p], empty: 0 };
+            }
+            case 'alt': {
+                const xs = n.of.map((x) => this.add(x));
+                return { first: xs.flatMap((x) => x.first), last: xs.flatMap((x) => x.last), empty: Math.min(2, xs.reduce((a, x) => a + x.empty, 0)) };
+            }
+            case 'seq': {
+                let all = { first: [], last: [], empty: 1 };
+                for (const c of n.of) {
+                    const x = this.add(c);
+                    this.link(all.last, x.first);
+                    all = { first: all.empty ? [...all.first, ...x.first] : all.first, last: x.empty ? [...all.last, ...x.last] : x.last, empty: Math.min(2, all.empty * x.empty) };
+                }
+                return all;
+            }
+            case 'group': return this.add(n.of);
+            case 'rep': {
+                // A counted loop is unrolled a little; the matcher counts it exactly.
+                const long = n.max === Infinity || n.max > 8;
+                const copies = long ? Math.max(1, Math.min(n.min, 3)) : n.max;
+                let all = { first: [], last: [], empty: 1 };
+                for (let i = 0; i < copies; i++) {
+                    const x = this.add(n.of);
+                    if (long && i === copies - 1)
+                        this.link(x.last, x.first);
+                    this.link(all.last, x.first);
+                    const skip = i >= n.min ? 1 : x.empty;
+                    all = { first: all.empty ? [...all.first, ...x.first] : all.first, last: skip ? [...all.last, ...x.last] : x.last, empty: Math.min(1, all.empty * skip) };
+                }
+                return all;
+            }
+            default: return { first: [], last: [], empty: 1 }; // assertions: the matcher decides
+        }
+    }
+}
+/** One character for every way the pattern's sets divide the alphabet, readable ones first. */
+function alphabet(sets) {
+    const out = new Set([97, 48, 32, 65, 45, 46, 47, 95, 10, 9, 34, 39, 58, 64, 33]);
+    for (const set of sets)
+        for (const [a, b] of set.slice(0, 12)) {
+            out.add(a);
+            out.add(b);
+            if (a)
+                out.add(a - 1);
+            if (b < 0xffff)
+                out.add(b + 1);
+        }
+    return [...out].slice(0, 140);
+}
+function candidates(root, ignoreCase) {
+    const g = new Graph(root);
+    const n = g.sets.length;
+    const chars = alphabet(g.sets);
+    const reads = g.sets.map((s) => chars.filter((c) => accepts(s, c, ignoreCase)));
+    const readSets = reads.map((r) => new Set(r));
+    const common = (p, q) => (p === q ? reads[p][0] : reads[p].find((c) => readSets[q].has(c)));
+    // The shortest text that ends in each position.
+    const reach = new Array(n);
+    const queue = [];
+    const visit = (p, text) => { if (reach[p] === undefined && reads[p].length) {
+        reach[p] = text + String.fromCharCode(reads[p][0]);
+        queue.push(p);
+    } };
+    g.first.forEach((p) => visit(p, ''));
+    for (let i = 0; i < queue.length; i++)
+        for (const q of g.follow[queue[i]].keys())
+            visit(q, reach[queue[i]]);
+    // Exponential: from (p, p), two different ways over the same text back to (p, p).
+    const exponential = [];
+    let budget = 400000;
+    for (let p = 0; p < n && exponential.length < 6; p++) {
+        if (reach[p] === undefined)
+            continue;
+        const key = (a, b, split) => (a * n + b) * 2 + split;
+        const from = new Map([[key(p, p, 0), [-1, 0]]]);
+        const todo = [[p, p, 0]];
+        let found = false;
+        for (let i = 0; i < todo.length && !found && budget > 0; i++) {
+            const [a, b, split] = todo[i];
+            for (const [a2, ways] of g.follow[a]) {
+                for (const b2 of g.follow[b].keys()) {
+                    budget--;
+                    const c = common(a2, b2);
+                    if (c === undefined)
+                        continue;
+                    const s2 = split || a2 !== b2 || (a === b && ways > 1) ? 1 : 0;
+                    const k = key(a2, b2, s2);
+                    if (from.has(k))
+                        continue;
+                    from.set(k, [key(a, b, split), c]);
+                    if (a2 === p && b2 === p && s2) {
+                        found = true;
+                        break;
+                    }
+                    todo.push([a2, b2, s2]);
+                }
+                if (found)
+                    break;
+            }
+        }
+        if (!found)
+            continue;
+        let pump = '';
+        for (let k = key(p, p, 1); from.get(k)[0] !== -1; k = from.get(k)[0])
+            pump = String.fromCharCode(from.get(k)[1]) + pump;
+        exponential.push({ prefix: reach[p], pump });
+    }
+    // Polynomial: for one character, the longest chain of loops over it.
+    const polynomial = [];
+    for (const c of chars) {
+        const on = (p) => readSets[p].has(c);
+        const loops = (p) => on(p) && g.follow[p].has(p);
+        const depth = new Map();
+        const chain = (p, seen) => {
+            if (depth.has(p))
+                return depth.get(p);
+            depth.set(p, 0); // a cycle adds nothing
+            let best = 0;
+            if (seen < 400)
+                for (const q of g.follow[p].keys())
+                    if (q !== p && on(q))
+                        best = Math.max(best, chain(q, seen + 1));
+            best += loops(p) ? 1 : 0;
+            depth.set(p, best);
+            return best;
+        };
+        let best = -1;
+        for (let p = 0; p < n; p++)
+            if (loops(p) && reach[p] !== undefined && (best < 0 || chain(p, 0) > chain(best, 0)))
+                best = p;
+        if (best < 0)
+            continue;
+        polynomial.push({ prefix: reach[best].slice(0, -1), pump: String.fromCharCode(c), loops: chain(best, 0) });
+        polynomial.push({ prefix: '\u0001', pump: String.fromCharCode(c), loops: chain(best, 0) });
+        if (reach[best].length > 1)
+            polynomial.push({ prefix: '', pump: String.fromCharCode(c), loops: chain(best, 0) });
+        if (reach[best].length > 1 && reach[best].length < 12)
+            polynomial.push({ prefix: '', pump: reach[best], loops: 1 });
+    }
+    polynomial.sort((a, b) => b.loops - a.loops);
+    return { exponential, polynomial: polynomial.slice(0, 12) };
+}
+// ---------------------------------------------------------------- step 2: proof
+class OutOfSteps extends Error {
+}
+/** Count what a backtracking engine does to search `text`, up to `budget` steps. */
+function countSteps(root, parser, flags, text, budget) {
+    const ignoreCase = flags.includes('i'), multiline = flags.includes('m');
+    const caps = [];
+    let steps = 0;
+    const step = () => { if (++steps > budget)
+        throw new OutOfSteps(); };
+    const word = (i) => i >= 0 && i < text.length && inSet(WORD, text.charCodeAt(i));
+    const line = (i) => inSet(NEWLINE, text.charCodeAt(i));
+    const compile = (n, next) => {
+        switch (n.t) {
+            case 'char': {
+                const memo = new Map();
+                return (i) => {
+                    step();
+                    if (i >= text.length)
+                        return false;
+                    const c = text.charCodeAt(i);
+                    let ok = memo.get(c);
+                    if (ok === undefined)
+                        memo.set(c, ok = accepts(n.set, c, ignoreCase));
+                    return ok && next(i + 1);
+                };
+            }
+            case 'seq': return n.of.reduceRight((k, x) => compile(x, k), next);
+            case 'alt': {
+                const xs = n.of.map((x) => compile(x, next));
+                return (i) => xs.some((x) => x(i));
+            }
+            case 'group': {
+                const starts = [];
+                const inner = compile(n.of, (i) => {
+                    const old = caps[n.n], start = starts.pop();
+                    caps[n.n] = [start, i];
+                    if (next(i))
+                        return true;
+                    caps[n.n] = old;
+                    starts.push(start);
+                    return false;
+                });
+                return (i) => { starts.push(i); if (inner(i))
+                    return true; starts.pop(); return false; };
+            }
+            case 'look': {
+                const ahead = n.behind ? null : compile(n.of, () => true);
+                let end = 0;
+                const behind = n.behind ? compile(n.of, (i) => i === end) : null;
+                return (i) => {
+                    let ok = false;
+                    if (ahead)
+                        ok = ahead(i);
+                    else {
+                        const was = end;
+                        end = i;
+                        for (let j = i; j >= 0 && !ok; j--)
+                            ok = behind(j);
+                        end = was;
+                    }
+                    return ok !== n.not && next(i);
+                };
+            }
+            case 'back': return (i) => {
+                const g = caps[typeof n.ref === 'number' ? n.ref : parser.names.get(n.ref) ?? 0];
+                const s = g ? text.slice(g[0], g[1]) : '';
+                step();
+                return text.startsWith(s, i) && next(i + s.length);
+            };
+            case 'assert': return (i) => {
+                step();
+                const ok = n.k === '^' ? i === 0 || (multiline && line(i - 1)) : n.k === '$' ? i === text.length || (multiline && line(i)) : (word(i - 1) !== word(i)) === (n.k === 'b');
+                return ok && next(i);
+            };
+            case 'rep': {
+                const { min, max, lazy } = n;
+                const at = []; // iterations done, where this one began
+                const again = (count, i) => { at.push([count, i]); if (inner(i))
+                    return true; at.pop(); return false; };
+                const loop = (count, i) => {
+                    if (count < min)
+                        return again(count, i);
+                    if (lazy)
+                        return next(i) || (count < max && again(count, i));
+                    return (count < max && again(count, i)) || next(i);
+                };
+                const inner = compile(n.of, (i) => {
+                    const [count, start] = at.pop();
+                    if ((i !== start || count < min) && loop(count + 1, i))
+                        return true;
+                    at.push([count, start]);
+                    return false;
+                });
+                return (i) => loop(0, i);
+            }
+        }
+    };
+    try {
+        const run = compile(root, () => true);
+        for (let i = 0; i <= text.length; i++) {
+            caps.length = 0;
+            step();
+            if (run(i) || flags.includes('y'))
+                break;
+        }
+    }
+    catch (e) {
+        if (e instanceof OutOfSteps)
+            return Infinity;
+        throw e;
+    }
+    return steps;
+}
+/** Most steps to count for one regex, about a third of a second. */
+const MAX_STEPS = 1.5e7;
+/** Steps V8 gets through in about a second, from the story's timings. */
+const STEPS_PER_SECOND = 1e9;
+const SUFFIXES = ['\u0000', '', '\n\u0000', '!'];
+const memo = new Map();
+function findBacktracking(source, flags = '') {
+    const key = `${flags}/${source}`;
+    if (!memo.has(key))
+        memo.set(key, analyze(source, flags));
+    return memo.get(key);
+}
+function analyze(source, flags) {
+    if (!/[*+]|\{\d+,?\d*\}/.test(source) || source.length > 3000)
+        return null; // nothing repeats
+    let worst = null;
+    try {
+        const parser = new Parser(source, flags);
+        const root = parser.parse();
+        const { exponential, polynomial } = candidates(root, flags.includes('i'));
+        let left = MAX_STEPS;
+        const steps = (t, times, suffix, budget) => {
+            if (left <= 0)
+                throw new Error('budget');
+            const n = countSteps(root, parser, flags, t.prefix + t.pump.repeat(times) + suffix, budget);
+            left -= Math.min(n, budget);
+            return n;
+        };
+        for (const t of exponential) {
+            for (const suffix of SUFFIXES) {
+                // Each repeat multiplies the work: four more, at least 2.5 times the steps, twice.
+                const counts = [];
+                for (const n of [2, 6, 10, 14]) {
+                    counts.push(steps(t, n, suffix, 400000));
+                    if (counts[counts.length - 1] === Infinity)
+                        break;
+                }
+                if (counts[counts.length - 1] === Infinity)
+                    counts.pop();
+                if (counts.length < 2)
+                    continue;
+                const [b, c] = counts.slice(-2);
+                if (!(c > b * 2.5) || (counts.length > 2 && !(b > counts[counts.length - 3] * 2.5)))
+                    continue;
+                const per = Math.pow(c / b, 1 / 4);
+                const last = 2 + (counts.length - 1) * 4;
+                return { kind: 'exponential', text: { ...t, suffix }, hangsAt: Math.ceil(t.prefix.length + t.pump.length * (last + Math.log(STEPS_PER_SECOND / c) / Math.log(per))) };
+            }
+        }
+        for (const t of polynomial) {
+            for (const suffix of SUFFIXES) {
+                if (left <= 0)
+                    return worst;
+                const [n1, n2] = [60, 120].map((n) => Math.max(4, Math.floor(n / t.pump.length)));
+                const a = steps(t, n1, suffix, 1e6);
+                if (a === Infinity)
+                    return { kind: 'polynomial', text: { ...t, suffix }, hangsAt: 600 };
+                const b = steps(t, n2, suffix, 3e6);
+                const degree = Math.log(Math.min(b, 3e6) / a) / Math.log(n2 / n1);
+                if (degree < 1.6)
+                    continue;
+                const hangsAt = Math.ceil(n2 * t.pump.length * Math.pow(STEPS_PER_SECOND / Math.min(b, 3e6), 1 / degree));
+                // A loop with a maximum stops growing: `{0,79}` is slow at 80 characters and no slower at 800.
+                if (worst && hangsAt >= worst.hangsAt)
+                    continue;
+                if (b !== Infinity && hangsAt < 5000 && !(steps(t, n2 * 2, suffix, 3e6) > b * 3))
+                    continue;
+                worst = { kind: 'polynomial', text: { ...t, suffix }, hangsAt };
+            }
+        }
+        return worst;
+    }
+    catch {
+        return worst; // not parsed, or out of steps: what was counted by then
+    }
+}
+//# sourceMappingURL=regex-backtracking.js.map
 
 /***/ }),
 

@@ -1,178 +1,190 @@
 /**
- * ReDoS rules — derived from Study 10 (redos-detector.ts)
+ * ReDoS rules — derived from Study 10, rebuilt in Stage 2 of the ReDoS story
+ * (empirical-study/stories/07-redos).
  *
- * Detects 2 anti-patterns using pattern text analysis (no AST needed for the
- * regex itself, only to locate RegExpLiteral/RegExp() nodes and call sites):
- *   redos/dangerous-pattern  — nested quantifiers or high complexity score (catastrophic backtracking risk)
- *   redos/regex-user-input   — regex method applied to a value that looks like user input
+ *   redos/dangerous-pattern  — a regex whose work explodes with the length of its input
+ *   redos/regex-user-input   — such a regex, applied to data from a request
+ *
+ * What counts as explosive is worked out in regex-backtracking.ts and has been checked
+ * against V8. Most regexes that can be made slow need tens of thousands of characters
+ * (`/\s+$/`), so by itself a pattern is reported only if a few thousand are enough. On
+ * request data, which can be that long, the slower kind is reported too.
+ *
+ * Before that, dangerous-pattern matched shapes in the pattern's text, and
+ * regex-user-input reported every regex near a name like `data`, safe or not.
  */
 
 import traverse from '@babel/traverse';
+import { findBacktracking, type Backtracking } from './regex-backtracking';
 import type { RuleDefinition, DiagnosticIssue } from '../types';
 
 const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
-const USER_INPUT_INDICATORS = new Set(['req', 'request', 'body', 'query', 'params', 'input', 'data', 'user']);
 
-/**
- * Catastrophic backtracking needs *ambiguity* — two ways for the engine to
- * match the same input, multiplied by a quantifier. Three structures produce
- * it, and nothing else in a regex's surface text does:
- *
- *   1. A nested quantifier: `(a+)+`, `(a*)*`. The classic case.
- *   2. Two unbounded quantifiers over the same character class next to each
- *      other: `.*.*`, `\w+\w+`. The engine has to try every split point.
- *   3. A quantified group containing alternation: `(a|ab)+`. Alternatives that
- *      can match the same text give the engine a choice to backtrack through.
- *
- * The previous version scored regex *complexity* instead: two points per
- * quantifier, two per group, three per alternation branch, report above ten.
- * That measures length, not backtracking. A flat anchored alternation like
- * `/^(chunk|chunked|batch|batches|partition)$/` scored 17 and was reported as
- * a ReDoS vulnerability despite matching in linear time — this package's own
- * constants produced 28 such findings, every one of them wrong.
- *
- * Length is not risk. Only these three structures are reported now.
- */
-const NESTED_QUANTIFIER = [
-  /\(\.\*\)\+/, /\(\.\+\)\+/, /\([^)]*\+\)\+/, /\([^)]*\*\)\+/,
-  /\([^)]*\+\)\*/, /\([^)]*\*\)\*/, /\(\[.*?\]\+\)\+/, /\(\[.*?\]\*\)\+/,
-  /\(\.\*\?\)\+/, /\(\.\+\?\)\+/,
-];
+/** Longest input at which a pattern is reported on its own, and on request data (Express's JSON limit is 100 kB). */
+const SHORT = 2000;
+const BODY = 100000;
 
-/** `.*.*`, `\w+\w+`, `[a-z]+[a-z]*` — same class, both unbounded. */
-const REPEATED_SAME_CLASS = /(\.|\\w|\\d|\\s|\\S|\\D|\\W|\[[^\]]+\])\s*[+*]\s*\1\s*[+*]/;
+// Code that does not run in a product, as in the resource and memory rules.
+const NOT_PRODUCT_PATH = new RegExp([
+  String.raw`(^|/)(test|tests|__tests__|spec|specs|__mocks__|__fixtures__|fixtures|cypress|e2e|integration-tests?|test-utils?)(/|$)`,
+  String.raw`[._-](test|spec|e2e|stories|bench)\.[cm]?[jt]sx?$`,
+  String.raw`(^|/)(examples?|samples?|sandbox|playground|benchmarks?|demos?|docs?|website)(/|$)`,
+  String.raw`(^|/)(scripts|bin|vendors?|third[_-]?party|\.[^/]+)(/|$)|\.min\.[cm]?js$`,
+  String.raw`(^|/)(gulpfile|gruntfile|[\w.-]+\.config)\.[cm]?[jt]s$`,
+].join('|'), 'i');
 
-/** `(a|ab)+` — alternation inside something quantified. */
-const QUANTIFIED_ALTERNATION = /\([^()]*\|[^()]*\)\s*(?:[+*]|\{\d+,\})/;
+function looksMinified(content: string): boolean {
+  return content.length > 5000 && content.split('\n').some((l) => l.length > 1000);
+}
 
 function snippetAt(code: string, line: number): string {
   return (code.split('\n')[line - 1] ?? '').trim().slice(0, 120);
 }
 
-type RiskKind = 'nested-quantifier' | 'repeated-class' | 'quantified-alternation';
+const REQUEST = new Set(['req', 'request', 'ctx']);
+const REQUEST_DATA = new Set(['body', 'rawBody', 'query', 'querystring', 'params', 'headers', 'cookies', 'url', 'originalUrl', 'path', 'hostname', 'search']);
+const REQUEST_GETTERS = new Set(['get', 'header', 'param']);
 
-function backtrackingRisk(pattern: string): RiskKind | null {
-  if (NESTED_QUANTIFIER.some(p => p.test(pattern))) return 'nested-quantifier';
-  if (REPEATED_SAME_CLASS.test(pattern)) return 'repeated-class';
-  if (QUANTIFIED_ALTERNATION.test(pattern)) return 'quantified-alternation';
-  return null;
+interface Bindings { [name: string]: { node: any; key?: string } | null }
+
+/** `const` and friends, by name; null when a name is declared more than once in the file. */
+function collectBindings(ast: any): Bindings {
+  const out: Bindings = Object.create(null);
+  const put = (name: string, node: any): void => { out[name] = name in out ? null : { node }; };
+  traverse(ast, {
+    noScope: true,
+    VariableDeclarator(p: any) {
+      const { id, init } = p.node;
+      if (id.type === 'Identifier') put(id.name, init);
+      else if (id.type === 'ObjectPattern') for (const x of id.properties) if (x.value?.type === 'Identifier') put(x.value.name, init);
+    },
+    Function(p: any) { for (const x of p.node.params) if (x.type === 'Identifier') put(x.name, null); },
+  });
+  return out;
 }
 
-const RISK_DETAIL: Record<RiskKind, { severity: DiagnosticIssue['severity']; confidence: number; why: string }> = {
-  'nested-quantifier': {
-    severity: 'critical',
-    confidence: 0.85,
-    why: 'contains a nested quantifier, the classic catastrophic-backtracking shape',
-  },
-  'repeated-class': {
-    severity: 'high',
-    confidence: 0.7,
-    why: 'repeats the same character class with two unbounded quantifiers, so the engine must try every split point',
-  },
-  'quantified-alternation': {
-    severity: 'medium',
-    confidence: 0.5,
-    why: 'quantifies a group containing alternation; if the branches can match the same text the engine can backtrack through every combination',
-  },
+/** Is this value read from a request? Follows one variable. */
+function isRequestData(node: any, bindings: Bindings, hops = 1): boolean {
+  let n = node;
+  for (;;) {
+    if (!n) return false;
+    if (n.type === 'LogicalExpression' || n.type === 'BinaryExpression') return isRequestData(n.left, bindings, hops) || isRequestData(n.right, bindings, hops);
+    if (['TSAsExpression', 'TSNonNullExpression', 'ParenthesizedExpression', 'AwaitExpression'].includes(n.type)) { n = n.expression ?? n.argument; continue; }
+    if (n.type === 'CallExpression' || n.type === 'OptionalCallExpression') {
+      const c = n.callee;
+      if (c.type === 'Identifier' && c.name === 'String') { n = n.arguments[0]; continue; }
+      if (!c.object) return false;
+      if (c.object.type === 'Identifier' && REQUEST.has(c.object.name) && REQUEST_GETTERS.has(c.property.name)) return true;
+      n = c.object; // req.body.name.trim()
+      continue;
+    }
+    if (n.type === 'MemberExpression' || n.type === 'OptionalMemberExpression') {
+      const o = n.object;
+      const root = (o.type === 'Identifier' && REQUEST.has(o.name)) || (o.property && REQUEST.has(o.property.name));
+      if (root && REQUEST_DATA.has(n.property.name)) return true;
+      n = o;
+      continue;
+    }
+    if (n.type === 'Identifier' && hops > 0) return isRequestData(bindings[n.name]?.node, bindings, hops - 1);
+    return false;
+  }
+}
+
+/** Pattern and flags of a regex literal or a RegExp() with constant arguments. */
+function regexOf(node: any): { pattern: string; flags: string } | null {
+  if (node?.type === 'RegExpLiteral') return { pattern: node.pattern, flags: node.flags };
+  if ((node?.type !== 'NewExpression' && node?.type !== 'CallExpression') || node.callee?.name !== 'RegExp') return null;
+  const [p, f] = node.arguments;
+  const text = (a: any): string | null => (a?.type === 'StringLiteral' ? a.value : a?.type === 'TemplateLiteral' && !a.expressions.length ? a.quasis[0].value.cooked : null);
+  const pattern = p?.type === 'RegExpLiteral' ? p.pattern : text(p);
+  const flags = f ? text(f) : p?.type === 'RegExpLiteral' ? p.flags : '';
+  return pattern === null || flags === null ? null : { pattern, flags };
+}
+
+const HOW: Record<Backtracking['kind'], string> = {
+  exponential: 'can read the same text in more than one way inside a repeated part, so every extra character multiplies the work',
+  polynomial: 'has several repeated parts that can match the same text, so the engine tries every way to divide it between them',
+};
+function about(n: number): string {
+  const size = Math.pow(10, Math.max(1, Math.floor(Math.log10(n))));
+  return (Math.ceil(n / size) * size).toLocaleString('en-US');
+}
+const ADVICE: Record<Backtracking['kind'], string> = {
+  exponential: 'Give each text only one way to match: do not repeat a group that itself starts or ends with a repeat, as in (a+)+, and do not let alternatives overlap, as in (a|a)*. Limiting the length of the input does not help here, because a short text is enough.',
+  polynomial: 'Let neighbouring repeats match different characters, for example [^,]* in place of .* before a comma, or cap the length of the input before matching.',
 };
 
-function analyzeRegex(pattern: string, flags: string, loc: any, content: string, filePath: string, issues: DiagnosticIssue[]): void {
-  const kind = backtrackingRisk(pattern);
-  if (!kind) return;
-
-  const { severity, confidence, why } = RISK_DETAIL[kind];
-  issues.push({
-    id: '', rule: 'redos/dangerous-pattern', category: 'redos', severity,
-    file: filePath, line: loc.line, column: loc.column,
-    title: 'Potential ReDoS vulnerability',
-    description: `Regex /${pattern}/${flags} ${why}.`,
-    snippet: snippetAt(content, loc.line),
-    recommendation: 'Avoid nested quantifiers like (a+)+; make alternation branches mutually exclusive; replace .* with a specific character class; cap input length before matching.',
-    studyReference: 'Study 10',
-    confidence,
-  });
-}
-
-function looksLikeUserInput(node: any): boolean {
-  if (!node) return false;
-  if (node.type === 'Identifier' && USER_INPUT_INDICATORS.has(node.name)) return true;
-  if (node.type === 'MemberExpression') {
-    const objName = node.object?.name;
-    const propName = node.property?.name;
-    if (USER_INPUT_INDICATORS.has(objName)) return true;
-    if (['body', 'query', 'params', 'input'].includes(propName)) return true;
-    return looksLikeUserInput(node.object);
-  }
-  return false;
-}
+const REGEX_METHODS = new Set(['test', 'exec']);
+const STRING_METHODS = new Set(['match', 'matchAll', 'replace', 'replaceAll', 'search', 'split']);
 
 function detectRedosIssues(filePath: string, content: string, ast: any): DiagnosticIssue[] {
-  if (!ast) return [];
+  if (!ast || NOT_PRODUCT_PATH.test(filePath.replace(/\\/g, '/')) || looksMinified(content)) return [];
   const issues: DiagnosticIssue[] = [];
 
+  const report = (node: any, regex: { pattern: string; flags: string }, found: Backtracking, method: string | null): void => {
+    const loc = node.loc?.start;
+    if (!loc) return;
+    const shown = regex.pattern.length > 120 ? `${regex.pattern.slice(0, 120)}...` : regex.pattern;
+    const short = found.kind === 'exponential' || found.hangsAt <= SHORT;
+    issues.push({
+      id: '', rule: method ? 'redos/regex-user-input' : 'redos/dangerous-pattern', category: 'redos',
+      severity: method ? (found.kind === 'exponential' ? 'critical' : short ? 'high' : 'medium') : found.kind === 'exponential' ? 'high' : 'medium',
+      file: filePath, line: loc.line, column: loc.column,
+      title: method ? 'Slow regex applied to request data' : 'Regex with runaway backtracking',
+      description: `Regex /${shown}/${regex.flags} ${HOW[found.kind]}. ${method ? `'${method}()' applies it to data from a request. ` : ''}About ${about(found.hangsAt)} characters of the wrong text keep it busy for a second.`,
+      snippet: snippetAt(content, loc.line),
+      recommendation: ADVICE[found.kind],
+      studyReference: 'Study 10',
+      confidence: found.kind === 'exponential' ? 0.95 : short ? 0.9 : 0.7,
+    });
+  };
+
   try {
+    let bindings: Bindings | null = null;
+    const names = (): Bindings => (bindings ??= collectBindings(ast));
+    const onRequest = new Set<any>(); // regexes already reported with their input
+
     traverse(ast, {
       noScope: true,
-
-      RegExpLiteral(path: any) {
-        const loc = path.node.loc?.start;
-        if (!loc) return;
-        analyzeRegex(path.node.pattern, path.node.flags, loc, content, filePath, issues);
+      'CallExpression|OptionalCallExpression'(path: any) {
+        const { callee, arguments: args } = path.node;
+        const method = callee?.property?.name;
+        const onRegex = REGEX_METHODS.has(method);
+        if (!onRegex && !STRING_METHODS.has(method)) return;
+        const [regexNode, input] = onRegex ? [callee.object, args[0]] : [args[0], callee.object];
+        const held = regexNode?.type === 'Identifier' ? names()[regexNode.name]?.node : regexNode;
+        const regex = regexOf(held);
+        if (!regex || !isRequestData(input, names())) return;
+        const found = findBacktracking(regex.pattern, regex.flags);
+        if (!found || (found.kind === 'polynomial' && found.hangsAt > BODY)) return;
+        onRequest.add(held);
+        report(path.node, regex, found, method);
       },
-
-      NewExpression(path: any) {
-        if (path.node.callee?.name !== 'RegExp') return;
-        const loc = path.node.loc?.start;
-        if (!loc) return;
-        const patternArg = path.node.arguments?.[0];
-        const flagsArg = path.node.arguments?.[1];
-        const pattern = patternArg?.type === 'StringLiteral' ? patternArg.value : '';
-        const flags = flagsArg?.type === 'StringLiteral' ? flagsArg.value : '';
-        if (pattern) analyzeRegex(pattern, flags, loc, content, filePath, issues);
-      },
-
-      CallExpression(path: any) {
+    });
+    traverse(ast, {
+      noScope: true,
+      'RegExpLiteral|NewExpression|CallExpression'(path: any) {
         const node = path.node;
-        const methodName = node.callee?.property?.name;
-        const loc = node.loc?.start;
-        if (!loc || !['match', 'test', 'exec', 'replace', 'replaceAll', 'search', 'split'].includes(methodName)) return;
-
-        // `str.split(',')` and `str.replace('a', 'b')` take strings, not
-        // regexes, and cannot backtrack at all.
-        if (['replace', 'replaceAll', 'split'].includes(methodName)) {
-          const first = node.arguments?.[0];
-          if (!first || first.type === 'StringLiteral' || first.type === 'TemplateLiteral') return;
-        }
-
-        const target = methodName === 'test' || methodName === 'exec' ? node.arguments?.[0] : node.callee?.object;
-        if (looksLikeUserInput(target)) {
-          issues.push({
-            id: '', rule: 'redos/regex-user-input', category: 'redos', severity: 'high',
-            file: filePath, line: loc.line, column: loc.column,
-            title: 'Regex applied to user input',
-            description: `'${methodName}()' applies a regex to what looks like untrusted user input. Malicious input could trigger catastrophic backtracking.`,
-            snippet: snippetAt(content, loc.line),
-            recommendation: 'Validate and cap input length before running regex operations on user-supplied data.',
-            studyReference: 'Study 10',
-            confidence: 0.55,
-          });
-        }
+        if (onRequest.has(node) || (node.type === 'RegExpLiteral' && path.parent.callee?.name === 'RegExp')) return;
+        const regex = regexOf(node);
+        if (!regex) return;
+        const found = findBacktracking(regex.pattern, regex.flags);
+        if (found && (found.kind === 'exponential' || found.hangsAt <= SHORT)) report(node, regex, found, null);
       },
     });
   } catch {
     // AST traversal failed — skip
   }
-
   return issues;
 }
 
 export const redosRules: RuleDefinition[] = [
   {
-    id: 'redos/dangerous-pattern', name: 'Dangerous Regex Pattern', category: 'redos', severity: 'critical',
+    id: 'redos/dangerous-pattern', name: 'Dangerous Regex Pattern', category: 'redos', severity: 'high',
     filePatterns: JS_PATTERNS, needsAst: true, detect: detectRedosIssues,
   },
   {
-    id: 'redos/regex-user-input', name: 'Regex on User Input', category: 'redos', severity: 'high',
+    id: 'redos/regex-user-input', name: 'Slow Regex on Request Data', category: 'redos', severity: 'critical',
     filePatterns: JS_PATTERNS, needsAst: true, detect: detectRedosIssues,
   },
 ];

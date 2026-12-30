@@ -7,8 +7,23 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+The ReDoS rules were rebuilt against every regex in the 313 repositories of the
+ReDoS study (Study 10's corpus), each tested in V8.
+
+### Upgrading
+
+- **`redos/*` findings change almost completely.** In 1.7.0 about a third of the
+  regexes `redos/dangerous-pattern` reported could be made to hang. Now nearly all can.
+- **Severities.** `dangerous-pattern` is `high` or `medium`, no longer `critical`.
+  `regex-user-input` is `critical` only for an exponential regex on request data.
+- **`redos/regex-user-input` no longer reports safe regexes.** It used to report any
+  regex near a name such as `data` or `input`.
+
 ### Changed
 
+- `redos/dangerous-pattern` works out whether a pattern backtracks out of control and
+  proves it by counting steps, instead of matching shapes in its text. Tests, scripts,
+  configuration, docs and minified files are left out.
 - **Resource findings say what to check first** (`--category resource`): who closes the
   handle, and whether the code runs more than once. They used to say "wrap in
   try/finally" for every finding, and closing a handle someone else owns breaks it.

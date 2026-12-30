@@ -287,8 +287,8 @@ describe('redos rules', () => {
     expect(issues.some(i => i.rule === 'redos/dangerous-pattern')).toBe(true);
   });
 
-  it('flags a regex test applied to user input', () => {
-    const code = `function f(req) { return /^\\d+$/.test(req.body.value); }`;
+  it('flags a slow regex applied to request data', () => {
+    const code = `function f(req) { return /^(\\d+)+$/.test(req.body.value); }`;
     const issues = detectAll(redosRules, code);
     expect(issues.some(i => i.rule === 'redos/regex-user-input')).toBe(true);
   });

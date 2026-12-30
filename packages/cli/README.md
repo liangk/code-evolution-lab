@@ -91,7 +91,7 @@ The scan covers 35 rules across 11 categories derived from empirical studies:
 | **Bundle** | Heavy package imports, namespace imports that block tree-shaking | Study 07 — Bundle Bloat |
 | **DOM** | DOM manipulation in loops, innerHTML XSS risk, document.write() | Study 08 — DOM Manipulation |
 | **Payload** | Unbounded queries, unpaginated API and GraphQL responses, deep relation includes, `SELECT *` sent to a database | Study 09 — Large Payloads |
-| **ReDoS** | Dangerous nested-quantifier patterns, regex applied to user input | Study 10 — ReDoS |
+| **ReDoS** | Regexes that hang on short input, and slow regexes applied to request data | Study 10 — ReDoS |
 | **Caching** | Repeated expensive calls, uncached API/DB calls in hot paths | Study 11 — Caching |
 
 Full per-rule detail for every category is in [Detection Rules](#detection-rules) below.
@@ -421,8 +421,8 @@ Coverage follows Postgres: an index serves a column only when that column **lead
 
 | Rule | Severity | What it detects | Real-world impact |
 |------|----------|----------------|------------------|
-| `redos/dangerous-pattern` | medium–critical | Three structures that actually backtrack: a nested quantifier (`(a+)+`), two unbounded quantifiers over the same character class (`.*.*`), or alternation inside a quantified group (`(a\|ab)+`) | Catastrophic backtracking — denial of service. Length is not risk: an anchored flat alternation matches in linear time and is not reported |
-| `redos/regex-user-input` | high | Regex method applied to a value that looks like user input | Malicious input can trigger a hang |
+| `redos/dangerous-pattern` | medium–high | A regex whose work explodes on short input. High when each extra character multiplies it (`(a+)+$`, `(a\|a)*$`), medium when a couple of thousand characters are enough (`.*a.*b.*c`). Proved by counting the steps of a small matcher, never by running the regex | The thread is busy for seconds or longer. A plain alternation such as `(view\|edit)` is not reported, and neither is `\s+$`, which needs tens of thousands of characters |
+| `redos/regex-user-input` | medium–critical | Such a regex applied to request data (`req.body`, `req.query`, ...), directly or through one variable. Here the kind that needs up to 100,000 characters counts too, as medium | One request can hang the server. A safe regex on request data is not reported |
 
 ### Caching Rules (Study 11 — Caching)
 
