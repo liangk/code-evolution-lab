@@ -7659,6 +7659,14 @@ function looksMinified(content) {
     }
     return false;
 }
+// What to check before closing anything. Most findings are handles that somebody
+// else closes, and closing those here would break them, so no advice says "just
+// close it", and the solution generator passes this on instead of writing code.
+const ADVICE = {
+    connection: 'Check first: does this code own the connection, and does it run more than once? If a pool, a framework or a caller closes it, or it is opened once for the life of the process, leave it: closing it here breaks whoever still uses it. If it is yours, close it on every path, errors included: in a finally block when the work ends in this function, or in the close() or destroy() of the object that keeps it.',
+    stream: 'Check first: does something else end this stream, and does this code run more than once? If it is piped or handed on, or opened once for the life of the process, leave it. If it is yours, use pipeline() from node:stream/promises, which closes both ends on success and on error, or end it in the close() or destroy() of the object that keeps it.',
+    file: 'Check first: is the handle passed to code that closes the handle, and does this run more than once? If it is passed on, or opened once for the life of the process, leave it. If it is yours, close it in a finally block, after the last read or write has finished.',
+};
 function snippetAt(code, line) {
     return (code.split('\n')[line - 1] ?? '').trim().slice(0, 120);
 }
@@ -7916,7 +7924,7 @@ function detectResourceLeakIssues(filePath, content, ast) {
                             title: `Potentially unclosed connection: ${methodName}`,
                             description: `Connection created with '${methodName}' has no apparent close/release call in the same function.`,
                             snippet: snippetAt(content, loc.line),
-                            recommendation: 'Wrap in try/finally and close the connection in the finally block, or use connection pooling.',
+                            recommendation: ADVICE.connection,
                             studyReference: 'Study 06',
                             confidence: 0.65,
                         });
@@ -7935,7 +7943,7 @@ function detectResourceLeakIssues(filePath, content, ast) {
                             title: `Potentially unclosed stream: ${methodName}`,
                             description: `Stream created with '${methodName}' has no apparent close/destroy call in the same function.`,
                             snippet: snippetAt(content, loc.line),
-                            recommendation: 'Call stream.destroy() on error and ensure the stream is properly ended.',
+                            recommendation: ADVICE.stream,
                             studyReference: 'Study 06',
                             confidence: 0.6,
                         });
@@ -7953,7 +7961,7 @@ function detectResourceLeakIssues(filePath, content, ast) {
                             title: 'Unclosed file handle',
                             description: 'File opened without a corresponding close() call. File handles are a limited system resource.',
                             snippet: snippetAt(content, loc.line),
-                            recommendation: 'Use try/finally with close(), or fs.promises with an explicit close.',
+                            recommendation: ADVICE.file,
                             studyReference: 'Study 06',
                             confidence: 0.6,
                         });
@@ -8957,7 +8965,8 @@ function lastIndexWhere(items, test) {
  * Solution generation.
  *
  * Attaches suggested rewrites to findings. One generator per category; N+1,
- * missing index, payload, blocking I/O and memory leaks are covered so far, and a category without a
+ * missing index, payload, blocking I/O and memory leaks are covered so far, resource
+ * leaks get a note on what to check instead of code, and a category without a
  * generator simply gets no solutions rather than a generic template.
  *
  * Generators read `DiagnosticIssue.codeBefore` — the whole loop or construct,
@@ -8965,7 +8974,7 @@ function lastIndexWhere(items, test) {
  * variable names in it.
  */
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.extractVariables = exports.parseCodeSafe = exports.generateTransformationCandidates = exports.analyzeCodePattern = exports.WEIGHT_PRESETS = exports.FitnessCalculator = exports.MemorySolutionGenerator = exports.toAsync = exports.BlockingIoSolutionGenerator = exports.DEFAULT_ROW_LIMIT = exports.addRowLimit = exports.PayloadSolutionGenerator = exports.addIndexToModel = exports.IndexSolutionGenerator = exports.N1SolutionGenerator = exports.BaseSolutionGenerator = void 0;
+exports.extractVariables = exports.parseCodeSafe = exports.generateTransformationCandidates = exports.analyzeCodePattern = exports.WEIGHT_PRESETS = exports.FitnessCalculator = exports.ResourceSolutionGenerator = exports.MemorySolutionGenerator = exports.toAsync = exports.BlockingIoSolutionGenerator = exports.DEFAULT_ROW_LIMIT = exports.addRowLimit = exports.PayloadSolutionGenerator = exports.addIndexToModel = exports.IndexSolutionGenerator = exports.N1SolutionGenerator = exports.BaseSolutionGenerator = void 0;
 exports.hasSolutionGenerator = hasSolutionGenerator;
 exports.generateSolutionsFor = generateSolutionsFor;
 exports.attachSolutions = attachSolutions;
@@ -8974,6 +8983,7 @@ const index_generator_1 = __nccwpck_require__(4693);
 const payload_generator_1 = __nccwpck_require__(9031);
 const blocking_io_generator_1 = __nccwpck_require__(535);
 const memory_generator_1 = __nccwpck_require__(9138);
+const resource_generator_1 = __nccwpck_require__(7225);
 var base_generator_1 = __nccwpck_require__(8788);
 Object.defineProperty(exports, "BaseSolutionGenerator", ({ enumerable: true, get: function () { return base_generator_1.BaseSolutionGenerator; } }));
 var n1_generator_2 = __nccwpck_require__(6500);
@@ -8990,6 +9000,8 @@ Object.defineProperty(exports, "BlockingIoSolutionGenerator", ({ enumerable: tru
 Object.defineProperty(exports, "toAsync", ({ enumerable: true, get: function () { return blocking_io_generator_2.toAsync; } }));
 var memory_generator_2 = __nccwpck_require__(9138);
 Object.defineProperty(exports, "MemorySolutionGenerator", ({ enumerable: true, get: function () { return memory_generator_2.MemorySolutionGenerator; } }));
+var resource_generator_2 = __nccwpck_require__(7225);
+Object.defineProperty(exports, "ResourceSolutionGenerator", ({ enumerable: true, get: function () { return resource_generator_2.ResourceSolutionGenerator; } }));
 var fitness_calculator_1 = __nccwpck_require__(318);
 Object.defineProperty(exports, "FitnessCalculator", ({ enumerable: true, get: function () { return fitness_calculator_1.FitnessCalculator; } }));
 Object.defineProperty(exports, "WEIGHT_PRESETS", ({ enumerable: true, get: function () { return fitness_calculator_1.WEIGHT_PRESETS; } }));
@@ -9004,6 +9016,7 @@ const GENERATORS = {
     payload: () => new payload_generator_1.PayloadSolutionGenerator(),
     'blocking-io': () => new blocking_io_generator_1.BlockingIoSolutionGenerator(),
     memory: () => new memory_generator_1.MemorySolutionGenerator(),
+    resource: () => new resource_generator_1.ResourceSolutionGenerator(),
 };
 /** True when a generator exists for this finding's category. */
 function hasSolutionGenerator(category) {
@@ -9783,6 +9796,39 @@ function isKnexChain(call) {
     return false;
 }
 //# sourceMappingURL=payload-generator.js.map
+
+/***/ }),
+
+/***/ 7225:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+/**
+ * Resource Leak Solution Generator
+ *
+ * A note, never code. On the Resource Leaks study's corpus 2 of the rules' 117
+ * findings are leaks, so a rewrite would mostly be pasted over code that is right,
+ * and closing a handle that someone else owns breaks whoever is still using it.
+ * Decided 2026-12-30 (empirical-study/stories/05-resource-leaks, Stage 2): the rule
+ * says what to check and where a close would go, and this passes it on.
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.ResourceSolutionGenerator = void 0;
+const base_generator_1 = __nccwpck_require__(8788);
+class ResourceSolutionGenerator extends base_generator_1.BaseSolutionGenerator {
+    constructor() {
+        super(...arguments);
+        this.name = 'Resource Leak Solution Generator';
+    }
+    async generateSolutions(issue, _context) {
+        if (issue.category !== 'resource' || !issue.recommendation)
+            return [];
+        return [this.createSolution(issue.id || '', 1, 'resource-check', '', 40, issue.recommendation, 'high')];
+    }
+}
+exports.ResourceSolutionGenerator = ResourceSolutionGenerator;
+//# sourceMappingURL=resource-generator.js.map
 
 /***/ }),
 

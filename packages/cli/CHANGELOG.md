@@ -7,6 +7,16 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Changed
+
+- **Resource findings say what to check first** (`--category resource`): who closes the
+  handle, and whether the code runs more than once. They used to say "wrap in
+  try/finally" for every finding, and closing a handle someone else owns breaks it.
+
+### Added
+
+- `--solutions` covers resource leaks with that note, marked high risk, with no code.
+
 ## [1.7.0] - 2026-12-29
 
 The memory rules were recalibrated against the repositories of the Memory Leaks

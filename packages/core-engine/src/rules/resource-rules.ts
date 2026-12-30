@@ -54,6 +54,15 @@ function looksMinified(content: string): boolean {
   return false;
 }
 
+// What to check before closing anything. Most findings are handles that somebody
+// else closes, and closing those here would break them, so no advice says "just
+// close it", and the solution generator passes this on instead of writing code.
+const ADVICE = {
+  connection: 'Check first: does this code own the connection, and does it run more than once? If a pool, a framework or a caller closes it, or it is opened once for the life of the process, leave it: closing it here breaks whoever still uses it. If it is yours, close it on every path, errors included: in a finally block when the work ends in this function, or in the close() or destroy() of the object that keeps it.',
+  stream: 'Check first: does something else end this stream, and does this code run more than once? If it is piped or handed on, or opened once for the life of the process, leave it. If it is yours, use pipeline() from node:stream/promises, which closes both ends on success and on error, or end it in the close() or destroy() of the object that keeps it.',
+  file: 'Check first: is the handle passed to code that closes the handle, and does this run more than once? If it is passed on, or opened once for the life of the process, leave it. If it is yours, close it in a finally block, after the last read or write has finished.',
+};
+
 function snippetAt(code: string, line: number): string {
   return (code.split('\n')[line - 1] ?? '').trim().slice(0, 120);
 }
@@ -280,7 +289,7 @@ function detectResourceLeakIssues(filePath: string, content: string, ast: any): 
               title: `Potentially unclosed connection: ${methodName}`,
               description: `Connection created with '${methodName}' has no apparent close/release call in the same function.`,
               snippet: snippetAt(content, loc.line),
-              recommendation: 'Wrap in try/finally and close the connection in the finally block, or use connection pooling.',
+              recommendation: ADVICE.connection,
               studyReference: 'Study 06',
               confidence: 0.65,
             });
@@ -298,7 +307,7 @@ function detectResourceLeakIssues(filePath: string, content: string, ast: any): 
               title: `Potentially unclosed stream: ${methodName}`,
               description: `Stream created with '${methodName}' has no apparent close/destroy call in the same function.`,
               snippet: snippetAt(content, loc.line),
-              recommendation: 'Call stream.destroy() on error and ensure the stream is properly ended.',
+              recommendation: ADVICE.stream,
               studyReference: 'Study 06',
               confidence: 0.6,
             });
@@ -317,7 +326,7 @@ function detectResourceLeakIssues(filePath: string, content: string, ast: any): 
               title: 'Unclosed file handle',
               description: 'File opened without a corresponding close() call. File handles are a limited system resource.',
               snippet: snippetAt(content, loc.line),
-              recommendation: 'Use try/finally with close(), or fs.promises with an explicit close.',
+              recommendation: ADVICE.file,
               studyReference: 'Study 06',
               confidence: 0.6,
             });

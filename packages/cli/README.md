@@ -103,7 +103,7 @@ Full per-rule detail for every category is in [Detection Rules](#detection-rules
 | `-s, --severity <level>` | Minimum severity to report: `critical\|high\|medium\|low` | `low` |
 | `-c, --category <cat>` | Filter to one category: `n1\|blocking-io\|loop\|memory\|index\|resource\|bundle\|dom\|payload\|redos\|caching` | all |
 | `-o, --output <dir>` | Directory for output files | `.codeevolution/` |
-| `--solutions` | Generate a suggested rewrite for each finding, written into `results.json`. Currently N+1, missing index, payload row limits, blocking I/O and memory leaks; a finding with no applicable rewrite gets none rather than a template | false |
+| `--solutions` | Generate a suggested rewrite for each finding, written into `results.json`. Currently N+1, missing index, payload row limits, blocking I/O and memory leaks; resource leaks get a note on what to check, with no code; a finding with no applicable rewrite gets none rather than a template | false |
 | `--json` | Output JSON to stdout only (suppresses console output) | false |
 | `--no-files` | Skip writing output files to disk | false |
 
@@ -387,9 +387,9 @@ Coverage follows Postgres: an index serves a column only when that column **lead
 
 | Rule | Severity | What it detects | Real-world impact |
 |------|----------|----------------|------------------|
-| `resource/unclosed-connection` | high | DB/socket connection with no apparent close/release | Connection pool exhaustion under load |
-| `resource/unclosed-stream` | high | Read/write stream with no apparent close/destroy | File descriptor leak |
-| `resource/unclosed-file-handle` | high | `fs.open()`/`openSync()` with no matching close | System file-handle exhaustion |
+| `resource/unclosed-connection` | low | DB/socket connection with no apparent close/release | Connection pool exhaustion under load |
+| `resource/unclosed-stream` | low | Read/write stream with no apparent close/destroy | File descriptor leak |
+| `resource/unclosed-file-handle` | low | `fs.open()`/`openSync()` with no matching close | System file-handle exhaustion |
 
 ### Bundle Rules (Study 07 — Bundle Bloat)
 
