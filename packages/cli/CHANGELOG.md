@@ -31,6 +31,11 @@ ReDoS study (Study 10's corpus), each tested in V8.
 ### Added
 
 - `--solutions` covers resource leaks with that note, marked high risk, with no code.
+- `--solutions` rewrites a regex that hangs, such as `/^[a-z0-9]+(-*[a-z0-9]+)*$/` to
+  `/^[a-z0-9]+(-+[a-z0-9]+)*$/`. It is offered only if the new one no longer hangs on
+  short input, accepts the same strings (proved, except with lookarounds and
+  backreferences) and gives the same matches and groups on thousands of texts. Otherwise
+  the finding gets a note without code.
 
 ## [1.7.0] - 2026-12-29
 

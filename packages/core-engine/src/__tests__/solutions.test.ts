@@ -133,12 +133,12 @@ describe('strategies that cannot apply say nothing', () => {
 describe('generateSolutionsFor', () => {
   it('has a generator for n1 and not for categories that were not ported', () => {
     expect(hasSolutionGenerator('n1')).toBe(true);
-    expect(hasSolutionGenerator('redos')).toBe(false);
+    expect(hasSolutionGenerator('caching')).toBe(false);
   });
 
   it('returns an empty array for a category with no generator', async () => {
-    const redos = issue(SEQUELIZE_LOOP, { category: 'redos', rule: 'redos/dangerous-pattern' });
-    expect(await generateSolutionsFor(redos)).toEqual([]);
+    const caching = issue(SEQUELIZE_LOOP, { category: 'caching', rule: 'caching/repeated-pure-call' });
+    expect(await generateSolutionsFor(caching)).toEqual([]);
   });
 
   it('returns an empty array rather than throwing on unparseable code', async () => {

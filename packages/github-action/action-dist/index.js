@@ -7438,13 +7438,14 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.redosRules = void 0;
+exports.redosRules = exports.BODY = exports.SHORT = void 0;
+exports.regexOf = regexOf;
 const traverse_1 = __importDefault(__nccwpck_require__(8254));
 const regex_backtracking_1 = __nccwpck_require__(3784);
 const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
 /** Longest input at which a pattern is reported on its own, and on request data (Express's JSON limit is 100 kB). */
-const SHORT = 2000;
-const BODY = 100000;
+exports.SHORT = 2000;
+exports.BODY = 100000;
 // Code that does not run in a product, as in the resource and memory rules.
 const NOT_PRODUCT_PATH = new RegExp([
     String.raw `(^|/)(test|tests|__tests__|spec|specs|__mocks__|__fixtures__|fixtures|cypress|e2e|integration-tests?|test-utils?)(/|$)`,
@@ -7551,12 +7552,18 @@ function detectRedosIssues(filePath, content, ast) {
     if (!ast || NOT_PRODUCT_PATH.test(filePath.replace(/\\/g, '/')) || looksMinified(content))
         return [];
     const issues = [];
-    const report = (node, regex, found, method) => {
+    // For a rewrite: the regex as written, with the call around it if that is a plain test().
+    const source = (regex, parent, call) => {
+        const tested = parent?.type === 'MemberExpression' && parent.object === regex && parent.property.name === 'test' && call?.type === 'CallExpression' && call.callee === parent;
+        const n = tested && call.end - call.start < 2000 ? call : regex;
+        return content.slice(n.start, n.end);
+    };
+    const report = (node, regex, found, method, codeBefore) => {
         const loc = node.loc?.start;
         if (!loc)
             return;
         const shown = regex.pattern.length > 120 ? `${regex.pattern.slice(0, 120)}...` : regex.pattern;
-        const short = found.kind === 'exponential' || found.hangsAt <= SHORT;
+        const short = found.kind === 'exponential' || found.hangsAt <= exports.SHORT;
         issues.push({
             id: '', rule: method ? 'redos/regex-user-input' : 'redos/dangerous-pattern', category: 'redos',
             severity: method ? (found.kind === 'exponential' ? 'critical' : short ? 'high' : 'medium') : found.kind === 'exponential' ? 'high' : 'medium',
@@ -7565,6 +7572,7 @@ function detectRedosIssues(filePath, content, ast) {
             description: `Regex /${shown}/${regex.flags} ${HOW[found.kind]}. ${method ? `'${method}()' applies it to data from a request. ` : ''}About ${about(found.hangsAt)} characters of the wrong text keep it busy for a second.`,
             snippet: snippetAt(content, loc.line),
             recommendation: ADVICE[found.kind],
+            codeBefore,
             studyReference: 'Study 10',
             confidence: found.kind === 'exponential' ? 0.95 : short ? 0.9 : 0.7,
         });
@@ -7587,10 +7595,10 @@ function detectRedosIssues(filePath, content, ast) {
                 if (!regex || !isRequestData(input, names()))
                     return;
                 const found = (0, regex_backtracking_1.findBacktracking)(regex.pattern, regex.flags);
-                if (!found || (found.kind === 'polynomial' && found.hangsAt > BODY))
+                if (!found || (found.kind === 'polynomial' && found.hangsAt > exports.BODY))
                     return;
                 onRequest.add(held);
-                report(path.node, regex, found, method);
+                report(path.node, regex, found, method, held === regexNode ? source(held, onRegex ? callee : null, path.node) : source(held, null, null));
             },
         });
         (0, traverse_1.default)(ast, {
@@ -7603,8 +7611,8 @@ function detectRedosIssues(filePath, content, ast) {
                 if (!regex)
                     return;
                 const found = (0, regex_backtracking_1.findBacktracking)(regex.pattern, regex.flags);
-                if (found && (found.kind === 'exponential' || found.hangsAt <= SHORT))
-                    report(node, regex, found, null);
+                if (found && (found.kind === 'exponential' || found.hangsAt <= exports.SHORT))
+                    report(node, regex, found, null, source(node, path.parent, path.parentPath?.parent));
             },
         });
     }
@@ -7651,6 +7659,10 @@ exports.redosRules = [
  * A pattern this cannot parse (the `v` flag's set operations) is not reported.
  */
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.Parser = void 0;
+exports.accepts = accepts;
+exports.alphabet = alphabet;
+exports.countSteps = countSteps;
 exports.findBacktracking = findBacktracking;
 // ---------------------------------------------------------------- parser
 const DIGIT = [[48, 57]];
@@ -7691,6 +7703,10 @@ class Parser {
     constructor(s, flags) {
         this.s = s;
         this.flags = flags;
+        /** For rewriting: every sequence, and every branch of an alternation. */
+        this.seqs = [];
+        this.branches = [];
+        this.last = [];
         this.at = 0;
         this.groups = 0;
         this.names = new Map();
@@ -7716,15 +7732,29 @@ class Parser {
         return n;
     }
     alt() {
-        const of = [this.seq()];
-        while (this.has('|'))
+        const of = [], spans = [], items = [];
+        do {
+            const start = this.at;
             of.push(this.seq());
+            items.push(this.seqs[this.seqs.length - 1]);
+            spans.push({ start, end: this.at, first: of.length === 1 });
+        } while (this.has('|'));
+        if (of.length > 1)
+            this.branches.push(...spans);
+        this.last = items;
         return of.length === 1 ? of[0] : { t: 'alt', of };
     }
     seq() {
-        const of = [];
-        while (this.at < this.s.length && this.s[this.at] !== '|' && this.s[this.at] !== ')')
-            of.push(this.quantified(this.atom()));
+        const of = [], items = [];
+        while (this.at < this.s.length && this.s[this.at] !== '|' && this.s[this.at] !== ')') {
+            const start = this.at, group = this.s[start] === '(';
+            const atom = this.atom(), q = this.at;
+            const inner = group && this.last.length === 1 ? this.last[0] : undefined;
+            const node = this.quantified(atom);
+            of.push(node);
+            items.push({ start, q, end: this.at, node, inner });
+        }
+        this.seqs.push(items);
         return of.length === 1 ? of[0] : { t: 'seq', of };
     }
     quantified(of) {
@@ -7880,6 +7910,7 @@ class Parser {
         return not ? invert(out) : out;
     }
 }
+exports.Parser = Parser;
 const inSet = (set, c) => set.some(([a, b]) => c >= a && c <= b);
 function accepts(set, c, ignoreCase) {
     if (inSet(set, c))
@@ -8056,8 +8087,8 @@ function candidates(root, ignoreCase) {
 // ---------------------------------------------------------------- step 2: proof
 class OutOfSteps extends Error {
 }
-/** Count what a backtracking engine does to search `text`, up to `budget` steps. */
-function countSteps(root, parser, flags, text, budget) {
+/** Count what a backtracking engine does to search `text`, up to `budget` steps: to the first match, or with `all` to every one. */
+function countSteps(root, parser, flags, text, budget, all = false) {
     const ignoreCase = flags.includes('i'), multiline = flags.includes('m');
     const caps = [];
     let steps = 0;
@@ -8152,12 +8183,16 @@ function countSteps(root, parser, flags, text, budget) {
         }
     };
     try {
-        const run = compile(root, () => true);
+        let end = 0;
+        const run = compile(root, (i) => { end = i; return true; });
         for (let i = 0; i <= text.length; i++) {
             caps.length = 0;
             step();
-            if (run(i) || flags.includes('y'))
+            const found = run(i);
+            if (!all && (found || flags.includes('y')))
                 break;
+            if (found && end > i)
+                i = end - 1;
         }
     }
     catch (e) {
@@ -9614,7 +9649,8 @@ function lastIndexWhere(items, test) {
  *
  * Attaches suggested rewrites to findings. One generator per category; N+1,
  * missing index, payload, blocking I/O and memory leaks are covered so far, resource
- * leaks get a note on what to check instead of code, and a category without a
+ * leaks get a note on what to check instead of code, a regex is rewritten only when the
+ * new one was checked against the old, and a category without a
  * generator simply gets no solutions rather than a generic template.
  *
  * Generators read `DiagnosticIssue.codeBefore` — the whole loop or construct,
@@ -9622,7 +9658,7 @@ function lastIndexWhere(items, test) {
  * variable names in it.
  */
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.extractVariables = exports.parseCodeSafe = exports.generateTransformationCandidates = exports.analyzeCodePattern = exports.WEIGHT_PRESETS = exports.FitnessCalculator = exports.ResourceSolutionGenerator = exports.MemorySolutionGenerator = exports.toAsync = exports.BlockingIoSolutionGenerator = exports.DEFAULT_ROW_LIMIT = exports.addRowLimit = exports.PayloadSolutionGenerator = exports.addIndexToModel = exports.IndexSolutionGenerator = exports.N1SolutionGenerator = exports.BaseSolutionGenerator = void 0;
+exports.extractVariables = exports.parseCodeSafe = exports.generateTransformationCandidates = exports.analyzeCodePattern = exports.WEIGHT_PRESETS = exports.FitnessCalculator = exports.rewriteRegex = exports.RedosSolutionGenerator = exports.ResourceSolutionGenerator = exports.MemorySolutionGenerator = exports.toAsync = exports.BlockingIoSolutionGenerator = exports.DEFAULT_ROW_LIMIT = exports.addRowLimit = exports.PayloadSolutionGenerator = exports.addIndexToModel = exports.IndexSolutionGenerator = exports.N1SolutionGenerator = exports.BaseSolutionGenerator = void 0;
 exports.hasSolutionGenerator = hasSolutionGenerator;
 exports.generateSolutionsFor = generateSolutionsFor;
 exports.attachSolutions = attachSolutions;
@@ -9632,6 +9668,7 @@ const payload_generator_1 = __nccwpck_require__(9031);
 const blocking_io_generator_1 = __nccwpck_require__(535);
 const memory_generator_1 = __nccwpck_require__(9138);
 const resource_generator_1 = __nccwpck_require__(7225);
+const redos_generator_1 = __nccwpck_require__(2080);
 var base_generator_1 = __nccwpck_require__(8788);
 Object.defineProperty(exports, "BaseSolutionGenerator", ({ enumerable: true, get: function () { return base_generator_1.BaseSolutionGenerator; } }));
 var n1_generator_2 = __nccwpck_require__(6500);
@@ -9650,6 +9687,10 @@ var memory_generator_2 = __nccwpck_require__(9138);
 Object.defineProperty(exports, "MemorySolutionGenerator", ({ enumerable: true, get: function () { return memory_generator_2.MemorySolutionGenerator; } }));
 var resource_generator_2 = __nccwpck_require__(7225);
 Object.defineProperty(exports, "ResourceSolutionGenerator", ({ enumerable: true, get: function () { return resource_generator_2.ResourceSolutionGenerator; } }));
+var redos_generator_2 = __nccwpck_require__(2080);
+Object.defineProperty(exports, "RedosSolutionGenerator", ({ enumerable: true, get: function () { return redos_generator_2.RedosSolutionGenerator; } }));
+var regex_rewrite_1 = __nccwpck_require__(4083);
+Object.defineProperty(exports, "rewriteRegex", ({ enumerable: true, get: function () { return regex_rewrite_1.rewriteRegex; } }));
 var fitness_calculator_1 = __nccwpck_require__(318);
 Object.defineProperty(exports, "FitnessCalculator", ({ enumerable: true, get: function () { return fitness_calculator_1.FitnessCalculator; } }));
 Object.defineProperty(exports, "WEIGHT_PRESETS", ({ enumerable: true, get: function () { return fitness_calculator_1.WEIGHT_PRESETS; } }));
@@ -9665,6 +9706,7 @@ const GENERATORS = {
     'blocking-io': () => new blocking_io_generator_1.BlockingIoSolutionGenerator(),
     memory: () => new memory_generator_1.MemorySolutionGenerator(),
     resource: () => new resource_generator_1.ResourceSolutionGenerator(),
+    redos: () => new redos_generator_1.RedosSolutionGenerator(),
 };
 /** True when a generator exists for this finding's category. */
 function hasSolutionGenerator(category) {
@@ -10444,6 +10486,668 @@ function isKnexChain(call) {
     return false;
 }
 //# sourceMappingURL=payload-generator.js.map
+
+/***/ }),
+
+/***/ 2080:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+/**
+ * ReDoS Solution Generator
+ *
+ * Offers the regex rewritten so that it no longer hangs, and only if the new one gave the
+ * same answers as the old one (see regex-rewrite.ts for how that is checked).
+ * Without such a rewrite it is a note: a regex that is fast but matches something else
+ * is a bug that nobody would notice.
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.RedosSolutionGenerator = void 0;
+const parser_1 = __nccwpck_require__(1755);
+const base_generator_1 = __nccwpck_require__(8788);
+const regex_rewrite_1 = __nccwpck_require__(4083);
+const redos_rules_1 = __nccwpck_require__(81);
+class RedosSolutionGenerator extends base_generator_1.BaseSolutionGenerator {
+    constructor() {
+        super(...arguments);
+        this.name = 'ReDoS Solution Generator';
+    }
+    async generateSolutions(issue, _context) {
+        if (issue.category !== 'redos' || !issue.codeBefore)
+            return [];
+        const before = issue.codeBefore;
+        const node = (0, parser_1.parseExpression)(before, { plugins: ['typescript'] });
+        const testOnly = node.type === 'CallExpression' && node.callee.property?.name === 'test';
+        const target = testOnly ? node.callee.object : node;
+        const regex = (0, redos_rules_1.regexOf)(target);
+        if (!regex)
+            return [];
+        const upTo = issue.rule === 'redos/regex-user-input' ? redos_rules_1.BODY : redos_rules_1.SHORT;
+        const found = (0, regex_rewrite_1.rewriteRegex)(regex.pattern, regex.flags, { upTo, testOnly });
+        if (!found) {
+            const note = `No rewrite of this regex was found that is fast and matches the same. ${issue.recommendation ?? ''}`.trim();
+            return [this.createSolution(issue.id || '', 1, 'redos-check', '', 40, note, 'high')];
+        }
+        const literal = target.type === 'RegExpLiteral';
+        const written = literal ? `/${found.pattern}/${regex.flags}` : `new RegExp(${JSON.stringify(found.pattern)}${regex.flags ? `, ${JSON.stringify(regex.flags)}` : ''})`;
+        const code = before.slice(0, target.start) + written + before.slice(target.end);
+        const onlyTest = testOnly && !/[gy]/.test(regex.flags);
+        const texts = `${found.compared.toLocaleString('en-US')} short texts`;
+        const reasoning = [
+            onlyTest ? 'Same answer from test(), without the runaway backtracking.' : 'Same matches, without the runaway backtracking.',
+            found.proved && onlyTest ? 'Proved for every string, not only for samples.'
+                : found.proved ? `Both accept exactly the same strings. That the match and the groups come out the same was compared on ${texts}, which is a test and not a proof, so run your own cases too.`
+                    : `Compared with the original on ${texts}, with the same answer on all. That is a test and not a proof, so run your own cases too.`,
+            ...(found.hangsAt ? [`It still slows down on very long input: about ${(Math.round(found.hangsAt / 1000) * 1000).toLocaleString('en-US')} characters for a second. Cap the length if the input can be that long.`] : []),
+        ].join('\n');
+        return [this.createSolution(issue.id || '', 1, 'redos-rewrite', code, 85, reasoning, 'medium')];
+    }
+}
+exports.RedosSolutionGenerator = RedosSolutionGenerator;
+//# sourceMappingURL=redos-generator.js.map
+
+/***/ }),
+
+/***/ 7443:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+/**
+ * Do two regexes accept exactly the same strings? Decided, not sampled: both are run as
+ * automata over one character per class they tell apart, until every pair of states has
+ * been compared. Samples miss what they do not reach, such as the 101st character that
+ * separates `(a{1,100})*` from `(a{1,100})?`.
+ *
+ *   'whole'   the strings that match from the first character to the last
+ *   'search'  the strings in which test() finds a match
+ *
+ * Says nothing about which match exec() picks or what the groups hold. Returns null when
+ * it cannot decide: lookarounds, backreferences, or too many states.
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.sameLanguage = sameLanguage;
+const regex_backtracking_1 = __nccwpck_require__(3784);
+const MAX_NFA = 3000, MAX_PAIRS = 6000, MAX_WORK = 2e7, MAX_CHARS = 400;
+class Undecided extends Error {
+}
+/** Thompson's construction: states from 0, the last one accepts. */
+function automaton(root) {
+    const states = [{ free: [] }];
+    const add = () => { if (states.length > MAX_NFA)
+        throw new Undecided(); return states.push({ free: [] }) - 1; };
+    const build = (n, from) => {
+        switch (n.t) {
+            case 'char': {
+                const to = add();
+                const mid = add();
+                states[from].free.push(mid);
+                states[mid].on = { set: n.set, to };
+                return to;
+            }
+            case 'assert': {
+                const to = add();
+                const mid = add();
+                states[from].free.push(mid);
+                states[mid].when = { k: n.k, to };
+                return to;
+            }
+            case 'seq': return n.of.reduce((at, x) => build(x, at), from);
+            case 'group': return build(n.of, from);
+            case 'alt': {
+                const to = add();
+                for (const x of n.of) {
+                    const start = add();
+                    states[from].free.push(start);
+                    states[build(x, start)].free.push(to);
+                }
+                return to;
+            }
+            case 'rep': {
+                let at = from;
+                for (let i = 0; i < n.min; i++)
+                    at = build(n.of, at);
+                if (n.max === Infinity) {
+                    const loop = add(), to = add();
+                    states[at].free.push(loop);
+                    states[loop].free.push(to);
+                    const start = add();
+                    states[loop].free.push(start);
+                    states[build(n.of, start)].free.push(loop);
+                    return to;
+                }
+                const to = add();
+                for (let i = n.min; i < n.max; i++) {
+                    states[at].free.push(to);
+                    at = build(n.of, at);
+                }
+                states[at].free.push(to);
+                return to;
+            }
+            default: throw new Undecided();
+        }
+    };
+    const end = build(root, 0);
+    const accept = add();
+    states[end].free.push(accept);
+    return states;
+}
+const isWord = (c) => c >= 0 && /\w/.test(String.fromCharCode(c));
+const isLine = (c) => c >= 0 && !/./.test(String.fromCharCode(c));
+/** One character for each way the classes, `\b` and `^`/`$` divide the alphabet. */
+function classes(sets, ignoreCase) {
+    const edges = new Set([0, 10, 11, 13, 14, 48, 58, 65, 91, 95, 96, 97, 123, 0x2028, 0x202a, 0xffff]);
+    for (const set of sets)
+        for (const [a, b] of set) {
+            edges.add(a);
+            if (a)
+                edges.add(a - 1);
+            edges.add(b);
+            if (b < 0xffff)
+                edges.add(b + 1);
+        }
+    if (ignoreCase)
+        for (const c of [...edges]) {
+            const s = String.fromCharCode(c);
+            edges.add(s.toLowerCase().charCodeAt(0));
+            edges.add(s.toUpperCase().charCodeAt(0));
+        }
+    if (edges.size > MAX_CHARS)
+        throw new Undecided();
+    const out = new Map();
+    for (const c of edges) {
+        const key = sets.map((s) => ((0, regex_backtracking_1.accepts)(s, c, ignoreCase) ? 1 : 0)).join('') + isWord(c) + isLine(c);
+        if (!out.has(key))
+            out.set(key, c);
+    }
+    return [...out.values()];
+}
+function sameLanguage(a, b, flags, mode) {
+    try {
+        const parsers = [a, b].map((s) => new regex_backtracking_1.Parser(s, flags));
+        const nfas = parsers.map((p) => automaton(p.parse()));
+        const ignoreCase = flags.includes('i'), multiline = flags.includes('m');
+        const chars = classes(parsers.flatMap((p) => p.chars.map((c) => c.set)), ignoreCase);
+        const END = -1;
+        let work = 0;
+        const holds = (k, before, after) => k === '^' ? before === END || (multiline && isLine(before))
+            : k === '$' ? after === END || (multiline && isLine(after))
+                : (isWord(before) !== isWord(after)) === (k === 'b');
+        /** Everything reachable without reading, between these two characters. */
+        const spread = (nfa, from, before, after) => {
+            const seen = new Set(from), todo = [...from];
+            for (let s = todo.pop(); s !== undefined; s = todo.pop()) {
+                if (++work > MAX_WORK)
+                    throw new Undecided();
+                const { free, when } = nfa[s];
+                for (const t of free)
+                    if (!seen.has(t)) {
+                        seen.add(t);
+                        todo.push(t);
+                    }
+                if (when && !seen.has(when.to) && holds(when.k, before, after)) {
+                    seen.add(when.to);
+                    todo.push(when.to);
+                }
+            }
+            return seen;
+        };
+        const start = { at: [0], done: false };
+        const queue = [[start, start, END]];
+        const seen = new Set();
+        const kind = (c) => (c === END ? 'e' : `${isWord(c)}${isLine(c)}`);
+        for (let i = 0; i < queue.length; i++) {
+            const [x, y, before] = queue[i];
+            if (i > MAX_PAIRS)
+                throw new Undecided();
+            for (const c of [END, ...chars]) {
+                const next = [x, y].map((side, k) => {
+                    if (side.done)
+                        return side;
+                    const nfa = nfas[k], here = spread(nfa, side.at, before, c), accept = here.has(nfa.length - 1);
+                    if (mode === 'search' && accept)
+                        return { at: [], done: true };
+                    if (c === END)
+                        return { at: [], done: accept };
+                    const at = new Set(mode === 'search' ? [0] : []);
+                    for (const s of here) {
+                        const on = nfa[s].on;
+                        if (on && (0, regex_backtracking_1.accepts)(on.set, c, ignoreCase))
+                            at.add(on.to);
+                    }
+                    return { at: [...at].sort((p, q) => p - q), done: false };
+                });
+                if (c === END) {
+                    if (next[0].done !== next[1].done)
+                        return false;
+                    continue;
+                }
+                if (next[0].done && next[1].done)
+                    continue;
+                const key = `${next.map((s) => (s.done ? 'd' : s.at.join())).join('|')}|${kind(c)}`;
+                if (!seen.has(key)) {
+                    seen.add(key);
+                    queue.push([next[0], next[1], c]);
+                }
+            }
+        }
+        return true;
+    }
+    catch {
+        return null;
+    }
+}
+//# sourceMappingURL=regex-equivalence.js.map
+
+/***/ }),
+
+/***/ 4083:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+/**
+ * Rewrites a regex that backtracks out of control into one that does not and that
+ * matches the same.
+ *
+ * The rewrites are small edits to the pattern's own text (drop a repeat inside a repeat,
+ * drop an alternative another one covers, keep a loop off the character that ends it).
+ * Most edits change what the regex matches, so none is trusted. A candidate has to pass:
+ *   1. the same strings accepted, decided with automata (regex-equivalence.ts) where the
+ *      pattern has no lookaround or backreference
+ *   2. the same matches and groups on thousands of texts: all short strings over one
+ *      character per class, plus texts generated from the pattern and damaged a little.
+ *      That is a test, not a proof.
+ *   3. no runaway backtracking left, also on texts the detector does not try
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.comparisonTexts = comparisonTexts;
+exports.sameAnswers = sameAnswers;
+exports.rewriteRegex = rewriteRegex;
+const regex_backtracking_1 = __nccwpck_require__(3784);
+const regex_equivalence_1 = __nccwpck_require__(7443);
+const SHORT_TEXTS = 12000, MADE_TEXTS = 4000, QUICK = 400;
+/** Limits on work, not on time, so the answer does not depend on the machine. */
+const MAX_TRIED = 600, MAX_CHECKED = 40, MAX_EDITS = 3;
+/** The estimate comes from short texts and can be a few times off. */
+const MARGIN = 4;
+/** Same numbers every time, so a scan gives the same answer twice. */
+function randomFrom(seed) {
+    let a = seed >>> 0;
+    return () => {
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+// ---------------------------------------------------------------- texts to compare on
+/** One character for each combination of the pattern's classes it can be in. */
+function representatives(parser, flags) {
+    const sets = parser.chars.map((c) => c.set);
+    const seen = new Map();
+    for (const c of [...(0, regex_backtracking_1.alphabet)(sets), 13, 0x2028, 0xe9]) {
+        const s = String.fromCharCode(c);
+        const key = sets.map((x) => ((0, regex_backtracking_1.accepts)(x, c, flags.includes('i')) ? 1 : 0)).join('') + (/\w/.test(s) ? 'w' : '') + (/\s/.test(s) ? 's' : '') + (/./.test(s) ? '' : 'n');
+        if (!seen.has(key))
+            seen.set(key, c);
+    }
+    return [...seen.values()];
+}
+/** Writes a text the node would match, looking away from assertions. */
+function maker(parser, flags, chars, random) {
+    const pick = (xs) => xs[Math.floor(random() * xs.length)];
+    const readable = new Map(parser.chars.map((n) => [n.id, chars.filter((c) => (0, regex_backtracking_1.accepts)(n.set, c, flags.includes('i')))]));
+    const caps = [];
+    const make = (n, most = 3) => {
+        switch (n.t) {
+            case 'char': {
+                const xs = readable.get(n.id);
+                return String.fromCharCode(xs.length ? pick(xs) : n.set[0]?.[0] ?? 0);
+            }
+            case 'seq': return n.of.map((x) => make(x, most)).join('');
+            case 'alt': return make(pick(n.of), most);
+            case 'group': return (caps[n.n] = make(n.of, most));
+            case 'look': return n.not || random() < 0.5 ? '' : make(n.of, most);
+            case 'back': return caps[typeof n.ref === 'number' ? n.ref : parser.names.get(n.ref) ?? 0] ?? '';
+            case 'assert': return '';
+            case 'rep': {
+                // Now and then right at, or one past, the most a counted loop takes.
+                const edge = most > 1 && n.max > 3 && n.max <= 200 && random() < 0.25;
+                const times = edge ? n.max + Math.floor(random() * 2) : Math.min(n.max, n.min + Math.floor(random() * (most + 1)));
+                let out = '';
+                for (let i = times; i > 0 && out.length < 600; i--)
+                    out += make(n.of, most);
+                return out;
+            }
+        }
+    };
+    return make;
+}
+function comparisonTexts(source, flags, seed = 1, scale = 1) {
+    const parser = new regex_backtracking_1.Parser(source, flags);
+    const root = parser.parse();
+    const chars = representatives(parser, flags);
+    const random = randomFrom(seed);
+    const pick = (xs) => xs[Math.floor(random() * xs.length)];
+    const make = maker(parser, flags, chars, random);
+    const made = new Set();
+    const junk = () => Array.from({ length: Math.floor(random() * 3) }, () => String.fromCharCode(pick(chars))).join('');
+    for (let i = 0; i < MADE_TEXTS * scale; i++) {
+        let s = make(root);
+        if (random() < 0.3)
+            s += pick(['', ' ', '\n']) + make(root);
+        if (random() < 0.4)
+            s = junk() + s + junk();
+        for (let edits = Math.floor(random() * 4); edits > 0 && s; edits--) {
+            const at = Math.floor(random() * s.length), c = String.fromCharCode(pick(chars));
+            s = pick([s.slice(0, at) + s.slice(at + 1), s.slice(0, at) + c + s.slice(at), s.slice(0, at) + c + s.slice(at + 1), s.slice(0, at) + s[at].repeat(3) + s.slice(at)]);
+        }
+        if (s.length > 600)
+            continue;
+        made.add(s);
+    }
+    // These run on the original too, so leave out any that would make it slow.
+    const safe = [...made].filter((s) => s.length <= 10 || (0, regex_backtracking_1.countSteps)(root, parser, flags, s, 100000, true) !== Infinity);
+    const short = [''];
+    for (let i = 0; i < short.length && short.length < SHORT_TEXTS * scale; i++)
+        for (const c of chars)
+            short.push(short[i] + String.fromCharCode(c));
+    return [...safe, ...short.slice(0, SHORT_TEXTS * scale)];
+}
+function answers(source, flags, testOnly) {
+    if (testOnly && !/[gy]/.test(flags)) {
+        const re = new RegExp(source, flags);
+        return (s) => String(re.test(s));
+    }
+    const re = new RegExp(source, flags.includes('g') ? flags : `${flags}g`);
+    return (s) => JSON.stringify([...s.matchAll(re)].map((m) => [m.index, [...m].map((x) => x ?? null), m.groups ?? null]));
+}
+/** Do both patterns answer the same on every text? False also if `b` is slow on one of them. The texts are safe for `a`. */
+function sameAnswers(a, b, flags, texts, testOnly = false) {
+    const x = answers(a, flags, testOnly), y = answers(b, flags, testOnly);
+    return texts.every((s) => (s.length <= 18 || isQuick(b, flags, s)) && x(s) === y(s));
+}
+// ---------------------------------------------------------------- edits
+const isSpace = (s) => s === '\\s' || s === '[\\s]' || s === ' ' || s === '[ \\t]';
+/** The class without `c`, as text, or null if there is no short way to write it. */
+function without(atom, c) {
+    const inClass = /^[\]\\^-]$/.test(c) ? `\\${c}` : c === '\n' ? '\\n' : c;
+    if (atom === '.')
+        return `[^${inClass}\\n\\r\\u2028\\u2029]`;
+    if (atom === '\\S')
+        return inClass === '\\s' ? null : `[^\\s${inClass}]`;
+    if (atom === '\\D' || atom === '\\W')
+        return `[^\\${atom[1].toLowerCase()}${inClass}]`;
+    if (atom === '[\\s\\S]' || atom === '[\\S\\s]')
+        return c === '\\s' ? '\\S' : `[^${inClass}]`;
+    if (atom.startsWith('[^') && !atom.includes(inClass))
+        return `${atom.slice(0, -1)}${inClass}]`;
+    return null;
+}
+function* edits(source, flags) {
+    const parser = new regex_backtracking_1.Parser(source, flags);
+    parser.parse();
+    const swap = (from, to, text) => source.slice(0, from) + text + source.slice(to);
+    const literals = new Set(parser.chars.filter((c) => c.set.length === 1 && c.set[0][0] === c.set[0][1]).map((c) => String.fromCharCode(c.set[0][0])));
+    const stops = [...literals, '\\s', '\\d'].slice(0, 16);
+    for (const items of parser.seqs) {
+        for (const item of items) {
+            if (item.node.t !== 'rep')
+                continue;
+            const atom = source.slice(item.start, item.q), many = item.node.max > 1;
+            if (many) {
+                yield swap(item.q, item.end, '');
+                if (item.node.min === 0)
+                    yield swap(item.q, item.end, '?');
+                if (item.node.max === Infinity && !(item.node.min === 1 && !item.node.lazy))
+                    yield swap(item.q, item.end, '+');
+                if (item.node.max === Infinity && !(item.node.min === 0 && !item.node.lazy))
+                    yield swap(item.q, item.end, '*');
+            }
+            yield swap(item.start, item.end, '');
+            if (item.start === 1 && source[0] === '^')
+                yield swap(0, item.end, '');
+            if (item.node.max === Infinity)
+                for (const c of stops) {
+                    const less = without(atom, c);
+                    if (less)
+                        yield swap(item.start, item.q, less);
+                }
+        }
+        // `\s*(.*?)\s*`: let the middle part begin and end on something that is not a space.
+        for (let i = 1; i < items.length; i++) {
+            if (items[i - 1].node.t !== 'rep' || !isSpace(source.slice(items[i - 1].start, items[i - 1].q)))
+                continue;
+            const middle = items[i].node.t === 'group' && items[i].inner?.length === 1 ? items[i].inner[0] : items[i];
+            if (middle.node.t !== 'rep' || middle.node.max !== Infinity || middle.node.min > 1)
+                continue;
+            const x = source.slice(middle.start, middle.q);
+            const solid = x === '.' ? '\\S' : without(x, '\\s');
+            if (!solid)
+                continue;
+            const wrap = middle === items[i] ? ['(?:', ')'] : ['', ''];
+            for (const lazy of middle.node.lazy ? ['?'] : ['']) {
+                yield swap(middle.start, middle.end, `${wrap[0]}${solid}(?:${x}*${lazy}${solid})?${lazy}${middle.node.min ? `|${x}` : '|'}${wrap[1]}`);
+                yield swap(middle.start, middle.end, `${wrap[0]}${solid}(?:${x}*${lazy}${solid})?${lazy}${wrap[1]}`);
+            }
+        }
+    }
+    for (const b of parser.branches)
+        yield b.first ? swap(b.start, b.end + 1, '') : swap(b.start - 1, b.end, '');
+}
+/**
+ * findBacktracking repeats one character when it looks for polynomial growth, so it can
+ * miss a loop over a longer piece, like `(:\d+)+` after `.*`, or two loops fed one after
+ * the other. That is fine for a report and not for a fix: here every loop's own text is
+ * repeated, after every start of a match and after a run of something else.
+ * Returns the length at which the worst of them takes about a second.
+ */
+function slowestLoop(source, flags) {
+    const parser = new regex_backtracking_1.Parser(source, flags);
+    const root = parser.parse();
+    const chars = representatives(parser, flags);
+    const make = maker(parser, flags, chars, randomFrom(3));
+    const before = (n, target) => {
+        if (n === target)
+            return '';
+        if (n.t === 'alt') {
+            for (const x of n.of) {
+                const s = before(x, target);
+                if (s !== null)
+                    return s;
+            }
+            return null;
+        }
+        if (n.t === 'seq') {
+            let out = '';
+            for (const x of n.of) {
+                const s = before(x, target);
+                if (s !== null)
+                    return out + s;
+                out += make(x, 0);
+            }
+            return null;
+        }
+        return n.t === 'group' || n.t === 'look' || n.t === 'rep' ? before(n.of, target) : null;
+    };
+    const starts = new Set(['']), pumps = new Set();
+    const loops = parser.seqs.flat().map((x) => x.node).filter((n) => n.t === 'rep' && n.max === Infinity);
+    for (const n of loops)
+        starts.add(before(root, n) ?? '');
+    for (const n of loops)
+        for (let i = 0; i < 6; i++) {
+            const s = make(n.of, 1);
+            if (s && s.length <= 24)
+                pumps.add(s);
+        }
+    for (const s of starts)
+        if (s && s.length <= 6)
+            pumps.add(s);
+    // One text per loop, and a newline, since with /m a match can start after each.
+    const line = parser.chars.some((x) => (0, regex_backtracking_1.accepts)(x.set, 10, false)) ? ['\n'] : [];
+    const base = [...new Set([...line, ...loops.map((n) => make(n.of, 0))])].filter((s) => s && s.length <= 24).slice(0, 8);
+    for (const a of base)
+        for (const c of base)
+            if (a !== c && pumps.size < 45)
+                pumps.add(a + c);
+    // What few of the pattern's classes accept is what makes a match fail at the end.
+    const rare = [...chars].sort((a, c) => count(a) - count(c)).slice(0, 2).map((c) => String.fromCharCode(c));
+    function count(c) { return parser.chars.filter((x) => (0, regex_backtracking_1.accepts)(x.set, c, flags.includes('i'))).length; }
+    const ends = new Set(['\u0000', ...rare]);
+    let worst = Infinity;
+    let worstText = null;
+    const measure = (text, length = 40) => {
+        const x = text(length), y = text(length * 2);
+        const a = stepsOn(source, flags, x, 1e7);
+        if (a === Infinity) {
+            worst = 0;
+            return;
+        }
+        const c = Math.min(stepsOn(source, flags, y, 3e7), 3e7);
+        const degree = Math.log(c / a) / Math.log(y.length / x.length);
+        const slowAt = degree >= 1.6 ? Math.ceil(y.length * Math.pow(1e9 / c, 1 / degree)) : Infinity;
+        if (slowAt < worst) {
+            worst = slowAt;
+            worstText = text;
+        }
+    };
+    const run = (pump, length) => pump.repeat(Math.max(length / 10, Math.floor(length / pump.length))); // twice the length is always twice the repeats
+    for (const end of ends) {
+        for (const pump of pumps) {
+            for (const start of [...starts].slice(0, 10))
+                if (worst)
+                    measure((n) => start + run(pump, n) + end);
+            for (const first of base)
+                if (worst && first !== pump)
+                    measure((n) => run(first, n / 2) + run(pump, n) + end);
+        }
+    }
+    // A run that several starts of a match can cross, then the way to a loop, then that loop.
+    for (const n of loops) {
+        const way = before(root, n) ?? '', own = new Set([make(n.of, 1), make(n.of, 1), make(n.of, 1)]);
+        for (const pump of own)
+            if (pump && pump.length <= 24)
+                for (const first of base)
+                    for (const end of ends)
+                        if (worst)
+                            measure((m) => run(first, m / 2) + way + run(pump, m) + end);
+    }
+    if (worst && worstText)
+        measure(worstText, 200); // short texts make the growth look slower than it is
+    return worst;
+}
+/** `(?:a)+` says no more than `a+`. */
+function tidy(source, flags) {
+    const parser = new regex_backtracking_1.Parser(source, flags);
+    parser.parse();
+    for (const x of parser.seqs.flat()) {
+        const only = x.inner?.length === 1 ? x.inner[0] : null;
+        if (source.startsWith('(?:', x.start) && only && only.node.t === 'char')
+            return tidy(source.slice(0, x.start) + source.slice(only.start, only.end) + source.slice(x.q), flags);
+    }
+    return source;
+}
+/** The smallest change that makes the regex fast and leaves its answers alone, or null. */
+function rewriteRegex(source, flags, { upTo, testOnly = false }) {
+    try {
+        const texts = comparisonTexts(source, flags);
+        const quick = [...texts.filter((s) => s.length <= 18).slice(0, QUICK), ...texts.slice(-SHORT_TEXTS).slice(0, QUICK)];
+        const proof = new Map();
+        /** True if proved the same, null if that cannot be decided. */
+        const prove = (next) => {
+            const all = (testOnly ? ['search'] : ['whole', 'search']).map((mode) => (0, regex_equivalence_1.sameLanguage)(source, next, flags, mode));
+            return all.includes(false) ? false : all.includes(null) ? null : true;
+        };
+        const slow = slowText(source, flags);
+        const seen = new Set([source]);
+        let level = [source];
+        let tried = 0, checked = 0;
+        for (let n = 1; n <= MAX_EDITS && level.length; n++) {
+            const same = [], fast = [];
+            for (const from of level)
+                for (const next of edits(from, flags)) {
+                    if (seen.has(next) || next.length > source.length + 60 || checked >= MAX_CHECKED || ++tried > MAX_TRIED)
+                        continue;
+                    seen.add(next);
+                    try {
+                        if (!sameAnswers(source, next, flags, quick, testOnly))
+                            continue;
+                        const proved = prove(next);
+                        if (proved === false)
+                            continue;
+                        proof.set(next, proved);
+                    }
+                    catch {
+                        continue;
+                    } // not a valid regex
+                    if (slow && !isQuick(next, flags, slow.text, slow.steps / 2)) {
+                        same.push(next);
+                        continue;
+                    } // no better on what slows the original
+                    checked++;
+                    const found = (0, regex_backtracking_1.findBacktracking)(next, flags);
+                    if (found && (found.kind === 'exponential' || found.hangsAt <= upTo)) {
+                        same.push(next);
+                        continue;
+                    }
+                    fast.push({ pattern: next, hangsAt: found?.hangsAt ?? Infinity });
+                }
+            // The best of them, if it also passes the two slower checks.
+            fast.sort((a, b) => (a.hangsAt === b.hangsAt ? a.pattern.length - b.pattern.length : b.hangsAt - a.hangsAt));
+            for (const { pattern, hangsAt } of fast.slice(0, 8)) {
+                const loop = slowestLoop(pattern, flags);
+                if (loop <= upTo * MARGIN) {
+                    same.push(pattern);
+                    continue;
+                }
+                // All the texts, and the other side of the comparison: texts made from the new pattern.
+                if (!sameAnswers(source, pattern, flags, texts, testOnly))
+                    continue;
+                const more = comparisonTexts(pattern, flags, 2).filter((s) => s.length <= 10 || isQuick(source, flags, s));
+                if (!sameAnswers(source, pattern, flags, more, testOnly))
+                    continue;
+                const slowest = Math.min(hangsAt, loop);
+                return { pattern: tidy(pattern, flags), proved: proof.get(pattern) === true, compared: new Set([...texts, ...more]).size, hangsAt: slowest === Infinity ? null : slowest };
+            }
+            level = same.sort((a, b) => a.length - b.length).slice(0, 12);
+        }
+    }
+    catch { /* a pattern the parser does not read */ }
+    return null;
+}
+function isQuick(source, flags, text, budget = 100000) {
+    return stepsOn(source, flags, text, budget, true) !== Infinity;
+}
+/** The text that slows the original, long enough to tell, and the steps it takes. */
+function slowText(source, flags) {
+    const found = (0, regex_backtracking_1.findBacktracking)(source, flags);
+    if (!found)
+        return null;
+    const { prefix, pump, suffix } = found.text;
+    for (let n = 4;; n += 4) {
+        const text = prefix + pump.repeat(n) + suffix;
+        const steps = stepsOn(source, flags, text, 200000);
+        if (steps === Infinity)
+            return { text, steps: 200000 };
+        if (text.length > 120)
+            return { text, steps };
+    }
+}
+const parsed = new Map();
+function stepsOn(source, flags, text, budget, all = false) {
+    const key = `${flags}/${source}`;
+    if (!parsed.has(key)) {
+        if (parsed.size > 50)
+            parsed.clear();
+        const p = new regex_backtracking_1.Parser(source, flags);
+        parsed.set(key, [p.parse(), p]);
+    }
+    const [root, parser] = parsed.get(key);
+    return (0, regex_backtracking_1.countSteps)(root, parser, flags, text, budget, all);
+}
+//# sourceMappingURL=regex-rewrite.js.map
 
 /***/ }),
 

@@ -103,7 +103,7 @@ Full per-rule detail for every category is in [Detection Rules](#detection-rules
 | `-s, --severity <level>` | Minimum severity to report: `critical\|high\|medium\|low` | `low` |
 | `-c, --category <cat>` | Filter to one category: `n1\|blocking-io\|loop\|memory\|index\|resource\|bundle\|dom\|payload\|redos\|caching` | all |
 | `-o, --output <dir>` | Directory for output files | `.codeevolution/` |
-| `--solutions` | Generate a suggested rewrite for each finding, written into `results.json`. Currently N+1, missing index, payload row limits, blocking I/O and memory leaks; resource leaks get a note on what to check, with no code; a finding with no applicable rewrite gets none rather than a template | false |
+| `--solutions` | Generate a suggested rewrite for each finding, written into `results.json`. Currently N+1, missing index, payload row limits, blocking I/O and memory leaks; resource leaks get a note on what to check, with no code; a regex that hangs is rewritten only if the new one accepts the same strings, and gets a note otherwise; a finding with no applicable rewrite gets none rather than a template | false |
 | `--json` | Output JSON to stdout only (suppresses console output) | false |
 | `--no-files` | Skip writing output files to disk | false |
 

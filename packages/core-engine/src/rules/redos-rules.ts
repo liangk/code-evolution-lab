@@ -21,8 +21,8 @@ import type { RuleDefinition, DiagnosticIssue } from '../types';
 const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
 
 /** Longest input at which a pattern is reported on its own, and on request data (Express's JSON limit is 100 kB). */
-const SHORT = 2000;
-const BODY = 100000;
+export const SHORT = 2000;
+export const BODY = 100000;
 
 // Code that does not run in a product, as in the resource and memory rules.
 const NOT_PRODUCT_PATH = new RegExp([
@@ -91,7 +91,7 @@ function isRequestData(node: any, bindings: Bindings, hops = 1): boolean {
 }
 
 /** Pattern and flags of a regex literal or a RegExp() with constant arguments. */
-function regexOf(node: any): { pattern: string; flags: string } | null {
+export function regexOf(node: any): { pattern: string; flags: string } | null {
   if (node?.type === 'RegExpLiteral') return { pattern: node.pattern, flags: node.flags };
   if ((node?.type !== 'NewExpression' && node?.type !== 'CallExpression') || node.callee?.name !== 'RegExp') return null;
   const [p, f] = node.arguments;
@@ -121,7 +121,13 @@ function detectRedosIssues(filePath: string, content: string, ast: any): Diagnos
   if (!ast || NOT_PRODUCT_PATH.test(filePath.replace(/\\/g, '/')) || looksMinified(content)) return [];
   const issues: DiagnosticIssue[] = [];
 
-  const report = (node: any, regex: { pattern: string; flags: string }, found: Backtracking, method: string | null): void => {
+  // For a rewrite: the regex as written, with the call around it if that is a plain test().
+  const source = (regex: any, parent: any, call: any): string => {
+    const tested = parent?.type === 'MemberExpression' && parent.object === regex && parent.property.name === 'test' && call?.type === 'CallExpression' && call.callee === parent;
+    const n = tested && call.end - call.start < 2000 ? call : regex;
+    return content.slice(n.start, n.end);
+  };
+  const report = (node: any, regex: { pattern: string; flags: string }, found: Backtracking, method: string | null, codeBefore: string): void => {
     const loc = node.loc?.start;
     if (!loc) return;
     const shown = regex.pattern.length > 120 ? `${regex.pattern.slice(0, 120)}...` : regex.pattern;
@@ -134,6 +140,7 @@ function detectRedosIssues(filePath: string, content: string, ast: any): Diagnos
       description: `Regex /${shown}/${regex.flags} ${HOW[found.kind]}. ${method ? `'${method}()' applies it to data from a request. ` : ''}About ${about(found.hangsAt)} characters of the wrong text keep it busy for a second.`,
       snippet: snippetAt(content, loc.line),
       recommendation: ADVICE[found.kind],
+      codeBefore,
       studyReference: 'Study 10',
       confidence: found.kind === 'exponential' ? 0.95 : short ? 0.9 : 0.7,
     });
@@ -158,7 +165,7 @@ function detectRedosIssues(filePath: string, content: string, ast: any): Diagnos
         const found = findBacktracking(regex.pattern, regex.flags);
         if (!found || (found.kind === 'polynomial' && found.hangsAt > BODY)) return;
         onRequest.add(held);
-        report(path.node, regex, found, method);
+        report(path.node, regex, found, method, held === regexNode ? source(held, onRegex ? callee : null, path.node) : source(held, null, null));
       },
     });
     traverse(ast, {
@@ -169,7 +176,7 @@ function detectRedosIssues(filePath: string, content: string, ast: any): Diagnos
         const regex = regexOf(node);
         if (!regex) return;
         const found = findBacktracking(regex.pattern, regex.flags);
-        if (found && (found.kind === 'exponential' || found.hangsAt <= SHORT)) report(node, regex, found, null);
+        if (found && (found.kind === 'exponential' || found.hangsAt <= SHORT)) report(node, regex, found, null, source(node, path.parent, path.parentPath?.parent));
       },
     });
   } catch {

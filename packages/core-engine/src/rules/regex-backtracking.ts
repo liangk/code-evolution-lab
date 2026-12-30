@@ -25,8 +25,8 @@ export interface Backtracking {
   text: { prefix: string; pump: string; suffix: string };
 }
 
-type Ranges = Array<[number, number]>;
-type Node =
+export type Ranges = Array<[number, number]>;
+export type Node =
   | { t: 'char'; set: Ranges; id: number }
   | { t: 'seq' | 'alt'; of: Node[] }
   | { t: 'group'; n: number; of: Node }
@@ -67,7 +67,15 @@ function property(escape: string): Ranges {
   return properties.get(escape)!;
 }
 
-class Parser {
+/** One element of a sequence and where it sits in the source: atom from `start` to `q`, quantifier from `q` to `end`. */
+export interface Item { start: number; q: number; end: number; node: Node; inner?: Item[] }
+
+export class Parser {
+  /** For rewriting: every sequence, and every branch of an alternation. */
+  seqs: Item[][] = [];
+  branches: Array<{ start: number; end: number; first: boolean }> = [];
+  private last: Item[][] = [];
+
   at = 0;
   groups = 0;
   names = new Map<string, number>();
@@ -92,13 +100,28 @@ class Parser {
     return n;
   }
   private alt(): Node {
-    const of = [this.seq()];
-    while (this.has('|')) of.push(this.seq());
+    const of: Node[] = [], spans: Parser['branches'] = [], items: Item[][] = [];
+    do {
+      const start = this.at;
+      of.push(this.seq());
+      items.push(this.seqs[this.seqs.length - 1]);
+      spans.push({ start, end: this.at, first: of.length === 1 });
+    } while (this.has('|'));
+    if (of.length > 1) this.branches.push(...spans);
+    this.last = items;
     return of.length === 1 ? of[0] : { t: 'alt', of };
   }
   private seq(): Node {
-    const of: Node[] = [];
-    while (this.at < this.s.length && this.s[this.at] !== '|' && this.s[this.at] !== ')') of.push(this.quantified(this.atom()));
+    const of: Node[] = [], items: Item[] = [];
+    while (this.at < this.s.length && this.s[this.at] !== '|' && this.s[this.at] !== ')') {
+      const start = this.at, group = this.s[start] === '(';
+      const atom = this.atom(), q = this.at;
+      const inner = group && this.last.length === 1 ? this.last[0] : undefined;
+      const node = this.quantified(atom);
+      of.push(node);
+      items.push({ start, q, end: this.at, node, inner });
+    }
+    this.seqs.push(items);
     return of.length === 1 ? of[0] : { t: 'seq', of };
   }
   private quantified(of: Node): Node {
@@ -205,7 +228,7 @@ class Parser {
 }
 
 const inSet = (set: Ranges, c: number): boolean => set.some(([a, b]) => c >= a && c <= b);
-function accepts(set: Ranges, c: number, ignoreCase: boolean): boolean {
+export function accepts(set: Ranges, c: number, ignoreCase: boolean): boolean {
   if (inSet(set, c)) return true;
   if (!ignoreCase) return false;
   const s = String.fromCharCode(c);
@@ -272,7 +295,7 @@ class Graph {
 }
 
 /** One character for every way the pattern's sets divide the alphabet, readable ones first. */
-function alphabet(sets: Ranges[]): number[] {
+export function alphabet(sets: Ranges[]): number[] {
   const out = new Set([97, 48, 32, 65, 45, 46, 47, 95, 10, 9, 34, 39, 58, 64, 33]);
   for (const set of sets) for (const [a, b] of set.slice(0, 12)) { out.add(a); out.add(b); if (a) out.add(a - 1); if (b < 0xffff) out.add(b + 1); }
   return [...out].slice(0, 140);
@@ -356,8 +379,8 @@ function candidates(root: Node, ignoreCase: boolean): { exponential: Text[]; pol
 class OutOfSteps extends Error {}
 type Next = (i: number) => boolean;
 
-/** Count what a backtracking engine does to search `text`, up to `budget` steps. */
-function countSteps(root: Node, parser: Parser, flags: string, text: string, budget: number): number {
+/** Count what a backtracking engine does to search `text`, up to `budget` steps: to the first match, or with `all` to every one. */
+export function countSteps(root: Node, parser: Parser, flags: string, text: string, budget: number, all = false): number {
   const ignoreCase = flags.includes('i'), multiline = flags.includes('m');
   const caps: Array<[number, number] | undefined> = [];
   let steps = 0;
@@ -434,8 +457,15 @@ function countSteps(root: Node, parser: Parser, flags: string, text: string, bud
     }
   };
   try {
-    const run = compile(root, () => true);
-    for (let i = 0; i <= text.length; i++) { caps.length = 0; step(); if (run(i) || flags.includes('y')) break; }
+    let end = 0;
+    const run = compile(root, (i) => { end = i; return true; });
+    for (let i = 0; i <= text.length; i++) {
+      caps.length = 0;
+      step();
+      const found = run(i);
+      if (!all && (found || flags.includes('y'))) break;
+      if (found && end > i) i = end - 1;
+    }
   } catch (e) {
     if (e instanceof OutOfSteps) return Infinity;
     throw e;
