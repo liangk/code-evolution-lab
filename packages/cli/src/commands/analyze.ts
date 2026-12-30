@@ -15,6 +15,7 @@ import { resolveScanTargets, warnIfNothingScanned } from '../target';
 interface AnalyzeOptions {
   severity?: string;
   category?: string;
+  experimental?: boolean;
   output?: string;
   json?: boolean;
   files?: boolean;
@@ -43,6 +44,7 @@ export async function analyzeCommand(pathArgs: string[] | undefined, options: An
     includePaths,
     minSeverity: (options.severity as Severity) ?? 'low',
     categories,
+    includeExperimental: options.experimental,
   }, registry);
 
   warnIfNothingScanned(report.summary.filesScanned, includePaths ?? [targetPath]);

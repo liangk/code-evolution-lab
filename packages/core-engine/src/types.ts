@@ -92,8 +92,12 @@ export interface RuleDefinition {
    * findings are mostly not real on the corpora they were measured on (the
    * resource rules: 2 leaks in 122 findings across 359 repositories, Resource
    * Leaks story, 2026-12-27), so a default report carries none of them.
+   *
+   * `'by-id'` goes one step further: naming the category is not enough. For the
+   * five loop rules that report a loop's shape (about 4% real across 51
+   * applications, Loops story), which would bury the two that look for more.
    */
-  experimental?: boolean;
+  experimental?: boolean | 'by-id';
   /**
    * Called once at the start of each scan, for rules that accumulate state
    * across files. The index rules build a registry of Prisma models from

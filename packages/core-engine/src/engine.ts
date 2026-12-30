@@ -77,15 +77,19 @@ export class RuleRegistry {
 // ---------------------------------------------------------------------------
 
 function tryParseAst(content: string): any | null {
-  try {
-    return parser.parse(content, {
-      sourceType: 'unambiguous',
-      plugins: ['jsx', 'typescript', 'decorators-legacy'],
-      errorRecovery: true,
-    });
-  } catch {
-    return null;
-  }
+  const parse = (types: 'typescript' | 'flow') => {
+    try {
+      return parser.parse(content, {
+        sourceType: 'unambiguous',
+        // decoratorAutoAccessors: `@property() accessor name = ''`, as Lit components write it.
+        plugins: ['jsx', types, 'decorators-legacy', 'decoratorAutoAccessors'],
+        errorRecovery: true,
+      });
+    } catch {
+      return null;
+    }
+  };
+  return parse('typescript') ?? (/@flow\b/.test(content) ? parse('flow') : null);
 }
 
 // ---------------------------------------------------------------------------
@@ -206,11 +210,11 @@ export function analyzeDirectory(options: ScanOptions, registry: RuleRegistry): 
   let activeRules = registry.getAll();
   if (categories?.length) activeRules = activeRules.filter(r => categories.includes(r.category));
   if (ruleFilter?.length) activeRules = activeRules.filter(r => ruleFilter.includes(r.id));
-  // Experimental rules run only when asked for: by category, by id, or with
-  // includeExperimental.
+  // Experimental rules run only when asked for: by id, with includeExperimental,
+  // or by category. A rule marked 'by-id' does not run for its category's name.
   if (!includeExperimental) {
     activeRules = activeRules.filter(r => !r.experimental
-      || !!categories?.includes(r.category) || !!ruleFilter?.includes(r.id));
+      || (r.experimental !== 'by-id' && !!categories?.includes(r.category)) || !!ruleFilter?.includes(r.id));
   }
 
   // Rules that accumulate state across files start each scan clean.

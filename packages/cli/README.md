@@ -78,16 +78,16 @@ Analyzes the target directories (default: current directory) and produces:
 - `.codeevolution/hotspots.md` — human-readable Markdown report with code context
 - `.codeevolution/confidence-score.txt` — the overall 0–100 health score
 
-The scan covers 35 rules across 11 categories derived from empirical studies:
+The package has 42 rules in 11 categories, derived from empirical studies. The ten loop and resource rules are experimental and run only when asked for:
 
 | Category | Patterns detected | Source study |
 |----------|-------------------|-------------|
 | **N+1** | ORM/DB call made once per loop iteration | Study 01 — N+1 Query |
 | **Blocking I/O** | Sync file, crypto, child-process, DB calls | Study 02 — Blocking I/O |
-| **Loop** | Regex in loop, JSON.parse in loop, sequential await, nested loops, nested/chained array methods | Study 04 — Loop Performance |
+| **Loop** (experimental) | A list searched again for every item, an accumulator copied for every item; await, regex, `JSON.parse` and nested loops inside loops | Study 04 — Loop Performance |
 | **Memory** | Missing useEffect cleanup, event listener leaks, timer leaks, RxJS subscription leaks, Observer leaks, Vue/Angular lifecycle leaks | Study 03 — Memory Leaks |
 | **Index** | Missing FK index, missing filter/sort index, missing composite index (Prisma schemas) | Study 05 — Missing Index |
-| **Resource** | Unclosed connections, streams, file handles | Study 06 — Resource Leaks |
+| **Resource** (experimental) | Unclosed connections, streams, file handles | Study 06 — Resource Leaks |
 | **Bundle** | Heavy package imports, namespace imports that block tree-shaking | Study 07 — Bundle Bloat |
 | **DOM** | DOM manipulation in loops, innerHTML XSS risk, document.write() | Study 08 — DOM Manipulation |
 | **Payload** | Unbounded queries, unpaginated API and GraphQL responses, deep relation includes, `SELECT *` sent to a database | Study 09 — Large Payloads |
@@ -101,7 +101,8 @@ Full per-rule detail for every category is in [Detection Rules](#detection-rules
 | Flag | Description | Default |
 |------|-------------|---------|
 | `-s, --severity <level>` | Minimum severity to report: `critical\|high\|medium\|low` | `low` |
-| `-c, --category <cat>` | Filter to one category: `n1\|blocking-io\|loop\|memory\|index\|resource\|bundle\|dom\|payload\|redos\|caching` | all |
+| `-c, --category <cat>` | Filter to one category: `n1\|blocking-io\|loop\|memory\|index\|resource\|bundle\|dom\|payload\|redos\|caching` | all but `loop` and `resource` |
+| `--experimental` | Also run every experimental rule: resource, loop, and the five loop rules that report any await, regex, `JSON.parse` or nested loop inside a loop | false |
 | `-o, --output <dir>` | Directory for output files | `.codeevolution/` |
 | `--solutions` | Generate a suggested rewrite for each finding, written into `results.json`. Currently N+1, missing index, payload row limits, blocking I/O and memory leaks; resource leaks get a note on what to check, with no code; a regex that hangs is rewritten only if the new one accepts the same strings, and gets a note otherwise; a finding with no applicable rewrite gets none rather than a template | false |
 | `--json` | Output JSON to stdout only (suppresses console output) | false |
@@ -122,7 +123,7 @@ code-evolution-lab analyze server/routes server/commands server/queues
 # High-severity issues only — ideal for CI gates
 code-evolution-lab analyze . --severity high
 
-# Check only loop-related anti-patterns
+# Lists searched or copied once per item (experimental, about half are real)
 code-evolution-lab analyze . --category loop
 
 # Machine-readable output for downstream tools or dashboards
@@ -193,8 +194,8 @@ Baseline scan comparison
   Unchanged:      40
 
   New issues (2):
-    MEDIUM   loop/nested-loops  src/services/matcher.ts:89
-             Nested for-of at depth 2 over an independent collection
+    HIGH     n1/query-in-loop  src/services/matcher.ts:89
+             Database call inside a loop
 
   Resolved issues (1):
     ✓ memory/missing-effect-cleanup  src/hooks/useData.ts:45
@@ -282,23 +283,23 @@ All output is written to `.codeevolution/` by default (override with `--output`)
     "filesScanned": 1247,
     "issuesFound": 42,
     "bySeverity": { "critical": 2, "high": 15, "medium": 25, "low": 0 },
-    "byCategory": { "n1": 3, "blocking-io": 2, "loop": 18, "memory": 12, "index": 7 },
+    "byCategory": { "n1": 21, "blocking-io": 2, "memory": 12, "index": 7 },
     "confidenceScore": 73
   },
   "issues": [
     {
       "id": "a1b2c3d4e5f6",
-      "rule": "loop/nested-loops",
+      "rule": "loop/array-scan-in-loop",
       "category": "loop",
       "severity": "medium",
       "file": "src/services/matcher.ts",
       "line": 89,
-      "title": "Nested for-of at depth 2 over an independent collection",
-      "description": "The inner collection does not derive from the outer loop variable, so it is re-scanned once per outer element — O(n^2).",
-      "recommendation": "Index the inner collection into a Map or Set before the outer loop, then look up by key.",
-      "studyReference": "Study 04, BM-04",
-      "empiricalSpeedup": "64× at n=10,000",
-      "confidence": 0.6
+      "title": "cells is searched from the start for every item",
+      "description": "The loop runs once per item (the rows recordRepo.find() returns), and each pass searches `cells` (the rows cellsRepo.find() returns). ...",
+      "recommendation": "Group `cells` by the compared key into a Map of arrays once, before the loop, and read the group inside it.",
+      "studyReference": "Study 04 BM-04, Loops story",
+      "empiricalSpeedup": "65x at 10,000 items, none at 100",
+      "confidence": 0.5
     }
   ]
 }
@@ -325,16 +326,24 @@ Track this score over time as a team health metric. A declining score across PRs
 
 ### Loop Rules (Study 04 — Loop Performance)
 
-These patterns were derived from the loop-performance study in the research repository. That study pairs controlled baseline-vs-optimized benchmarks with static analysis evaluation and real-world corpus profiling.
+All seven are **experimental** and off in a default scan. They were scored on 51 open-source applications: in 1.8.0 the loop rules made 37,230 findings there, and about 4% were a real problem.
+
+`--category loop` runs the two that look for evidence in the file that the lists grow, such as rows from a database. On 25 applications kept apart for scoring they made 51 findings, and 24 were real (47%). They miss most problems where a list comes in as a parameter, because then nothing in the file says how large it is.
 
 | Rule | Severity | What it detects | Measured cost |
 |------|----------|----------------|--------------|
-| `loop/regex-in-loop` | low–medium | A regex built inside a loop body | Low for a literal or fixed pattern — V8 serves those from its compilation cache, and Study 04 measured **1.03×** in V8. Medium when the pattern is computed from loop data, which genuinely recompiles each iteration |
-| `loop/json-parse-in-loop` | high | `JSON.parse()` or `JSON.stringify()` called per iteration | **46× slower** at n=100,000 vs. hoisting outside the loop |
-| `loop/sequential-await` | high | `await` inside a `for`/`while` loop serializing parallel work | Linear cost; parallelizing with `Promise.all` eliminates it |
-| `loop/nested-loops` | medium–high | An inner loop whose collection does **not** derive from the outer loop variable, so it is re-scanned once per outer element | **64× cost** at n=10,000 (O(n²) growth). Walking nested data — `for (const child of node.children)` — is linear in total elements and is not reported |
-| `loop/nested-array-methods` | medium | `.map()`, `.filter()`, `.find()` nested inside each other | 6× at large n |
-| `loop/chained-array-methods` | medium | Multiple `.filter().map().reduce()` chains on the same array | 1.5–2× — each pass rebuilds an intermediate array |
+| `loop/array-scan-in-loop` | medium | `find`, `filter`, `some`, `includes`, `indexOf` or an inner loop that searches one list for every item of another | A `Map` is **65x faster** at 10,000 items, the same at 100, and slower at 10 |
+| `loop/accumulator-copy` | medium | `{ ...acc, [id]: x }`, `[...acc, x]` or `acc.concat(x)` for every item | The copying grows with the square of the number of items |
+
+`--experimental` also runs the five that report the shape of a loop, whatever is in it:
+
+| Rule | Severity | What it detects | When it matters |
+|------|----------|----------------|--------------|
+| `loop/sequential-await` | low | `await` inside a loop | When the passes do not depend on each other, and order, load and stopping at the first failure do not matter |
+| `loop/nested-loops` | low | A loop over an independent list inside a loop | When the inner loop only looks for a match |
+| `loop/nested-array-methods` | low | An array method inside two or more loops | Rarely: it usually walks the item's own children |
+| `loop/regex-in-loop` | low | A `RegExp` made inside a loop | V8 keeps compiled patterns: 1.03x for a literal. A pattern built from loop data is compiled on every pass |
+| `loop/json-parse-in-loop` | low | `JSON.parse()` inside a loop | When the text is the same on every pass |
 
 ### Memory Rules (Study 03 — Memory Leaks)
 
@@ -384,6 +393,8 @@ Coverage follows Postgres: an index serves a column only when that column **lead
 | `blocking-io/sync-database-operation` | medium–critical | driver sync APIs: `querySync`, `executeSync`, `prepareSync` | Blocks all concurrent requests |
 
 ### Resource Rules (Study 06 — Resource Leaks)
+
+Experimental: run with `--category resource`.
 
 | Rule | Severity | What it detects | Real-world impact |
 |------|----------|----------------|------------------|
@@ -493,7 +504,7 @@ steps:
 | Study 01 | N+1 Query / Missing Index | Indexed lookups 10–100× faster than unindexed full table scans at 100K rows |
 | Study 02 | Blocking I/O | Sequential blocking calls 5–15× slower than async equivalents under load |
 | Study 03 | Memory Leaks | Missing cleanup causes heap to grow proportionally with component mount count |
-| Study 04 | Loop Performance | Nested loops and JSON.parse-in-loop up to 64× and 46× slower at large n |
+| Study 04 | Loop Performance | Searching a list for every item is 64× slower than a `Map` at 10,000 items; few loops in applications are that large |
 | Study 05 | Prisma Missing Index | Missing composite indexes add full-table-scan cost to every filtered query |
 | Study 06 | Resource Leaks | Unclosed connections/streams/handles exhaust system resources under sustained load |
 | Study 07 | Bundle Bloat | Heavy dependencies and namespace imports add tens to hundreds of KB per bundle |

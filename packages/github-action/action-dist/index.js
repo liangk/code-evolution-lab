@@ -114,16 +114,20 @@ exports.RuleRegistry = RuleRegistry;
 // AST Cache — parse once per file, reuse across rules
 // ---------------------------------------------------------------------------
 function tryParseAst(content) {
-    try {
-        return parser.parse(content, {
-            sourceType: 'unambiguous',
-            plugins: ['jsx', 'typescript', 'decorators-legacy'],
-            errorRecovery: true,
-        });
-    }
-    catch {
-        return null;
-    }
+    const parse = (types) => {
+        try {
+            return parser.parse(content, {
+                sourceType: 'unambiguous',
+                // decoratorAutoAccessors: `@property() accessor name = ''`, as Lit components write it.
+                plugins: ['jsx', types, 'decorators-legacy', 'decoratorAutoAccessors'],
+                errorRecovery: true,
+            });
+        }
+        catch {
+            return null;
+        }
+    };
+    return parse('typescript') ?? (/@flow\b/.test(content) ? parse('flow') : null);
 }
 // ---------------------------------------------------------------------------
 // File collection
@@ -248,11 +252,11 @@ function analyzeDirectory(options, registry) {
         activeRules = activeRules.filter(r => categories.includes(r.category));
     if (ruleFilter?.length)
         activeRules = activeRules.filter(r => ruleFilter.includes(r.id));
-    // Experimental rules run only when asked for: by category, by id, or with
-    // includeExperimental.
+    // Experimental rules run only when asked for: by id, with includeExperimental,
+    // or by category. A rule marked 'by-id' does not run for its category's name.
     if (!includeExperimental) {
         activeRules = activeRules.filter(r => !r.experimental
-            || !!categories?.includes(r.category) || !!ruleFilter?.includes(r.id));
+            || (r.experimental !== 'by-id' && !!categories?.includes(r.category)) || !!ruleFilter?.includes(r.id));
     }
     // Rules that accumulate state across files start each scan clean.
     for (const rule of activeRules)
@@ -3242,21 +3246,683 @@ function getAllRules() {
 
 /***/ }),
 
+/***/ 4590:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+/**
+ * What the loop rules read from a file: which work a loop repeats, whether an index could
+ * replace it, and whether the collections can grow. Used by loop-rules.ts.
+ *
+ * Calibrated in the Loops story (empirical-study/stories/08-loops, Stage 2). In its labelled
+ * sample 23 of 365 places were real, and half of the others were small lists: the code looks
+ * the same for ten options and for ten thousand rows. So a place is reported only when the
+ * file itself shows where the size comes from.
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.LoopModel = void 0;
+const memory_model_1 = __nccwpck_require__(9587);
+const db_call_heuristics_1 = __nccwpck_require__(7601);
+const LOOPS = /^(ForStatement|ForInStatement|ForOfStatement|WhileStatement|DoWhileStatement)$/;
+const CALLBACK_METHODS = new Set(['forEach', 'map', 'filter', 'reduce', 'find', 'findIndex', 'some', 'every', 'flatMap']);
+const SEARCHES = new Set(['find', 'findIndex', 'findLast', 'findLastIndex', 'some', 'filter']);
+/** Things a person adds one at a time, or a fixed set: too few for an index to matter. */
+const SMALL_NOUN = new RegExp('(column|field|option|tab|role|permission|scope|environment|env|plugin|extension|setting|config|preference|type|kind|categor(y|ie)|'
+    + 'layer|locale|language|currenc(y|ie)|provider|integration|connector|theme|color|variant|size|level|status(es)?|state|step|stage|phase|'
+    + 'filter|sort|order_?by|param(eter)?|arg(ument)?|flag|feature|method|operator|mode|format|unit|tag|label|header|dimension|metric|'
+    + 'attribute|propert(y|ie)|prop|schema|relation|include|exclude|allowed|disallowed|ignored?|reserved|supported|enabled|disabled|default|'
+    + 'required|selected|view|widget|component|panel|section|action|trigger|condition|rule|processor|handler|adapter|driver|engine|region|zone|'
+    + 'plan|tier|class|module|package|dependenc(y|ie)|script|template|workspace|project|team|channel|queue|table|model|entit(y|ie)|'
+    + 'collection|database|index(es)?|constraint|migration|enum|constant|keyword|prefix(es)?|suffix(es)?|pattern|extension|weekday|department|organi[sz]ation|org|offer|newsletter|source|screen|monitor|display|worksheet|sheet|connection|instance|business_?hour|'
+    + 'argument|variable|branch(es)?|environment|cluster|node_?type|server|host|port|dir(ector(y|ie))?|folder|'
+    + 'depot|warehouse|location|site|office|owner|admin(istrator)?|moderator|approver|reviewer|bypasser|line_?item|subscription_?item)(e?s)?$', 'i');
+const SETTINGS = /^(config(uration)?|settings?|options?|defaults?|allowed|supported|enabled|builtin|built_?in)([A-Z_]|$)/;
+/** `departmentIds`, `roleNames`: the noun without what is kept of it. */
+const small = (name) => SETTINGS.test(name) || SMALL_NOUN.test(name) || SMALL_NOUN.test(name.replace(/_?(ids?|uuids?|names?|slugs?|keys?|list|array|data|map|set)$/i, ''));
+/** `findGroupsByOrgId` reads groups, whatever it reads them by. */
+const noun = (method) => method.replace(/(By|In|For|With|Of|From|Where)[A-Z]\w*$/, '');
+/** Names of a data-access object. */
+const DATA_LAYER = /(DAL|DAO|Dao|Dal|Repository|Repo|Queries)$/;
+/** Calls that return one thing, or a number of them. */
+const ONE = /^(find(One|First|Unique|ById|ByPk|By(Id|Pk|Key|Slug|Name|Email))\w*|get(One|ById|First)\w*|count\w*|aggregate|exists?\w*|has\w*|is\w*|create|insert|update|delete|remove|save|upsert|sum|max|min)$/;
+const MANY = /^(findMany|findAll|findBy|findAndCount\w*|toArray|getMany\w*|getRawMany|selectAll|scan|listAll|getAll\w*|fetchAll\w*|loadAll\w*|findManyBy\w*)$/;
+const READ = /^(get|find|fetch|list|load|query|select|search|read|retrieve|scan|collect)([A-Z_]\w*)$/;
+const PAGE_OF = /^(data|rows?|items|results?|records|hits|docs|documents|body|list|nodes|edges|entries|objects|values|content|payload|response|members|users|messages|files)$/;
+const PASS_THROUGH = new Set(['map', 'filter', 'flatMap', 'sort', 'toSorted', 'reverse', 'toReversed', 'concat', 'flat', 'toArray', 'fetch', 'lean', 'exec', 'execute', 'toJSON', 'all', 'json', 'entries', 'values', 'keys']);
+/** Every identifier in a subtree that is a value, not a property name. */
+function valueNames(node, out = new Set()) {
+    if (!node || typeof node !== 'object')
+        return out;
+    if (node.type === 'Identifier') {
+        out.add(node.name);
+        return out;
+    }
+    if ((0, memory_model_1.isMember)(node) && !node.computed)
+        return valueNames(node.object, out);
+    if (/^Object(Property|Method)$/.test(node.type) && !node.computed)
+        return valueNames(node.value ?? node.body, out);
+    if (/^TS(Type|As|Sat)/.test(node.type) && node.expression)
+        return valueNames(node.expression, out);
+    for (const k of Object.keys(node)) {
+        if (k === 'loc' || k === 'extra' || k === 'typeAnnotation' || k === 'typeParameters' || k.endsWith('Comments'))
+            continue;
+        const c = node[k];
+        if (Array.isArray(c))
+            for (const x of c) {
+                if (x && typeof x.type === 'string')
+                    valueNames(x, out);
+            }
+        else if (c && typeof c.type === 'string')
+            valueNames(c, out);
+    }
+    return out;
+}
+/** Names a pattern binds. */
+function patternNames(p, out = new Set()) {
+    if (!p)
+        return out;
+    if (p.type === 'Identifier')
+        out.add(p.name);
+    else if (p.type === 'ObjectPattern')
+        for (const q of p.properties)
+            patternNames(q.type === 'RestElement' ? q.argument : q.value, out);
+    else if (p.type === 'ArrayPattern')
+        for (const e of p.elements)
+            patternNames(e, out);
+    else if (p.type === 'AssignmentPattern')
+        patternNames(p.left, out);
+    else if (p.type === 'RestElement')
+        patternNames(p.argument, out);
+    else if (p.type === 'TSParameterProperty')
+        patternNames(p.parameter, out);
+    return out;
+}
+const meets = (a, b) => { for (const x of a)
+    if (b.has(x))
+        return true; return false; };
+const lastName = (n) => {
+    const b = (0, memory_model_1.bare)(n);
+    if (b?.type === 'Identifier')
+        return b.name;
+    if ((0, memory_model_1.isMember)(b) && !b.computed)
+        return b.property?.name ?? b.property?.id?.name ?? '';
+    if ((0, memory_model_1.isCall)(b)) {
+        const c = (0, memory_model_1.calleeName)(b);
+        if (PASS_THROUGH.has(c) && (0, memory_model_1.isMember)((0, memory_model_1.bare)(b.callee)))
+            return lastName((0, memory_model_1.bare)(b.callee).object);
+        if (/^(keys|values|entries|from)$/.test(c))
+            return lastName(b.arguments?.[0]);
+        return c.replace(/^(get|find|fetch|list|load|query|select|search|read|retrieve|compute|build)(?=[A-Z])/, '');
+    }
+    return '';
+};
+class LoopModel {
+    constructor(ast, content) {
+        this.ast = ast;
+        this.content = content;
+        this.parents = new Map();
+        this.nodes = [];
+        /** name -> declarations, each with the function (or program) that holds it. */
+        this.decls = new Map();
+        this.boundIn = new Map();
+        /** name -> values assigned after the declaration, and arrays filled with push(). */
+        this.assigned = new Map();
+        this.filled = new Map();
+        (0, memory_model_1.walk)(ast.program ?? ast, (n) => { this.nodes.push(n); }, this.parents);
+        this.db = (0, db_call_heuristics_1.collectDbContext)(ast);
+        for (const n of this.nodes)
+            this.declare(n);
+    }
+    text(n) { return this.content.slice(n.start, n.end).replace(/\s+/g, ' '); }
+    fnOf(n) { let p = this.parents.get(n); while (p && !(0, memory_model_1.isFn)(p))
+        p = this.parents.get(p); return p ?? null; }
+    add(name, d) {
+        const l = this.decls.get(name);
+        if (l)
+            l.push(d);
+        else
+            this.decls.set(name, [d]);
+    }
+    declare(n) {
+        if (n.type === 'VariableDeclarator') {
+            const loop = this.parents.get(this.parents.get(n));
+            const own = loop && /^For(Of|In)Statement$/.test(loop.type) && loop.left === this.parents.get(n);
+            for (const x of patternNames(n.id))
+                this.add(x, { fn: this.fnOf(n), pattern: n.id, init: own ? loop.right : n.init, kind: own ? 'loop' : 'var' });
+        }
+        else if ((0, memory_model_1.isFn)(n))
+            for (const p of n.params ?? [])
+                for (const x of patternNames(p))
+                    this.add(x, { fn: n, pattern: p, init: null, kind: 'param' });
+        else if (n.type === 'AssignmentExpression' && n.operator === '=' && n.left.type === 'Identifier')
+            this.assigned.set(n.left.name, [...(this.assigned.get(n.left.name) ?? []), n.right]);
+        else if ((0, memory_model_1.isCall)(n) && /^(push|unshift|add)$/.test((0, memory_model_1.calleeName)(n)) && (0, memory_model_1.isMember)((0, memory_model_1.bare)(n.callee)) && (0, memory_model_1.bare)((0, memory_model_1.bare)(n.callee).object)?.type === 'Identifier') {
+            const x = (0, memory_model_1.bare)((0, memory_model_1.bare)(n.callee).object).name;
+            this.filled.set(x, [...(this.filled.get(x) ?? []), n]);
+        }
+        else if (n.type === 'ImportDeclaration')
+            for (const s of n.specifiers ?? [])
+                this.add(s.local.name, { fn: null, pattern: s.local, init: null, kind: 'import' });
+    }
+    /** The declaration a name refers to: the innermost function around the use that has one. */
+    lookup(name, at) {
+        const l = this.decls.get(name);
+        if (!l)
+            return null;
+        for (let fn = (0, memory_model_1.isFn)(at) ? at : this.fnOf(at);; fn = fn ? this.fnOf(fn) : undefined) {
+            if (fn === undefined)
+                return null;
+            const d = l.filter((x) => x.fn === fn);
+            if (d.length)
+                return d.length === 1 ? d[0] : d.filter((x) => (x.pattern.start ?? 0) <= at.start).pop() ?? d[0];
+            if (!fn)
+                return null;
+        }
+    }
+    // ---- loops ------------------------------------------------------------------------------
+    /** The loops a node runs in, innermost first. A function that is only defined there ends it. */
+    loops(n) {
+        const out = [];
+        for (let c = n, p = this.parents.get(n); p; c = p, p = this.parents.get(p)) {
+            if (LOOPS.test(p.type) && c !== p.right && c !== p.init && c !== p.left) {
+                out.push({ node: p, body: p.body, over: /^For(Of|In)Statement$/.test(p.type) ? p.right : this.countedOver(p) });
+            }
+            if ((0, memory_model_1.isFn)(p)) {
+                const call = this.parents.get(p);
+                if ((0, memory_model_1.isCall)(call) && call.arguments[0] === p && (0, memory_model_1.isMember)((0, memory_model_1.bare)(call.callee)) && CALLBACK_METHODS.has((0, memory_model_1.calleeName)(call))) {
+                    out.push({ node: call, body: p, over: (0, memory_model_1.bare)(call.callee).object });
+                }
+                else
+                    break;
+            }
+        }
+        return out;
+    }
+    /** `i < xs.length`: the collection a counted loop walks. */
+    countedOver(loop) {
+        const t = loop.test;
+        if (loop.type !== 'ForStatement' || t?.type !== 'BinaryExpression')
+            return null;
+        for (const s of [t.right, t.left])
+            if ((0, memory_model_1.isMember)((0, memory_model_1.bare)(s)) && /^(length|size)$/.test((0, memory_model_1.bare)(s).property?.name ?? ''))
+                return (0, memory_model_1.bare)(s).object;
+        return null;
+    }
+    /** Names whose value belongs to one pass of a loop. */
+    bound(loop) {
+        let out = this.boundIn.get(loop);
+        if (out)
+            return out;
+        out = new Set();
+        const from = (0, memory_model_1.isCall)(loop) ? loop.arguments[0] : loop;
+        (0, memory_model_1.walk)(from, (n) => {
+            if (n.type === 'VariableDeclarator')
+                patternNames(n.id, out);
+            else if (n.type === 'AssignmentExpression' && n.left.type === 'Identifier')
+                out.add(n.left.name);
+            else if (n.type === 'UpdateExpression' && n.argument.type === 'Identifier')
+                out.add(n.argument.name);
+            else if ((0, memory_model_1.isFn)(n))
+                for (const p of n.params)
+                    patternNames(p, out);
+        });
+        if (/^For(Of|In)Statement$/.test(loop.type))
+            patternNames(loop.left, out);
+        this.boundIn.set(loop, out);
+        return out;
+    }
+    /** A pass that waits for something costs far more than a search in memory. */
+    waits(loop) {
+        let found = false;
+        const go = (n, top) => {
+            if (found || !n || typeof n.type !== 'string')
+                return;
+            if (n.type === 'AwaitExpression') {
+                found = true;
+                return;
+            }
+            if ((0, memory_model_1.isFn)(n) && !top)
+                return;
+            for (const k of Object.keys(n)) {
+                if (k === 'loc' || k.endsWith('Comments'))
+                    continue;
+                const c = n[k];
+                if (Array.isArray(c))
+                    c.forEach((x) => x && go(x, false));
+                else if (c && typeof c.type === 'string')
+                    go(c, false);
+            }
+        };
+        go(loop.body, true);
+        return found;
+    }
+    // ---- size -------------------------------------------------------------------------------
+    /** Why a collection can grow, as far as this file shows, or null. */
+    growth(expr, at, depth = 0) {
+        const n = (0, memory_model_1.bare)(expr);
+        if (!n || depth > 8)
+            return null;
+        if (depth === 0 && small(lastName(n)))
+            return null;
+        if (n.type === 'Identifier') {
+            if (/^[A-Z][A-Z0-9_]+$/.test(n.name))
+                return null;
+            const d = this.lookup(n.name, at);
+            if (!d || d.kind !== 'var')
+                return null;
+            const direct = d.init ? this.fromInit(d.init, d.pattern, n.name, depth + 1) : null;
+            if (direct)
+                return direct;
+            const mine = (l) => (l ?? []).filter((x) => this.lookup(n.name, x) === d && x.start < at.start);
+            for (const v of mine(this.assigned.get(n.name))) {
+                const g = this.fromInit(v, d.pattern, n.name, depth + 1);
+                if (g)
+                    return g;
+            }
+            return this.filledFrom(mine(this.filled.get(n.name)), d, depth + 1);
+        }
+        if ((0, memory_model_1.isMember)(n)) {
+            // rows of an awaited answer: `page.data`, `result.rows`
+            const base = (0, memory_model_1.bare)(n.object), prop = n.property?.name ?? '';
+            if (base?.type === 'Identifier' && !n.computed) {
+                const d = this.lookup(base.name, at);
+                if (d?.init && d.kind === 'var' && d.pattern.type === 'Identifier' && PAGE_OF.test(prop) && !small(prop) && !small(base.name.replace(/(Response|Result|Res|Data|Page|Query)$/, '')))
+                    return this.answer(d.init);
+            }
+            if ((0, memory_model_1.isCall)(base) && PAGE_OF.test(prop))
+                return this.answer(n.object);
+            return null;
+        }
+        if (n.type === 'ArrayExpression') {
+            for (const e of n.elements)
+                if (e?.type === 'SpreadElement') {
+                    const g = this.growth(e.argument, at, depth + 1);
+                    if (g)
+                        return g;
+                }
+            return null;
+        }
+        if (n.type === 'NewExpression' && /^(Set|Map)$/.test(n.callee?.name ?? ''))
+            return this.growth(n.arguments[0], at, depth + 1);
+        if (n.type === 'LogicalExpression')
+            return this.growth(n.left, at, depth + 1);
+        if (n.type === 'ConditionalExpression')
+            return this.growth(n.consequent, at, depth + 1) ?? this.growth(n.alternate, at, depth + 1);
+        if ((0, memory_model_1.isCall)(n)) {
+            const m = (0, memory_model_1.calleeName)(n), callee = (0, memory_model_1.bare)(n.callee), recv = (0, memory_model_1.isMember)(callee) ? (0, memory_model_1.bare)(callee.object) : null;
+            if (/^(keys|values|entries|from)$/.test(m) && /^(Object|Array)$/.test(recv?.name ?? ''))
+                return this.growth(n.arguments[0], at, depth + 1);
+            if (m === 'split' && /^['"`]\\r?\\?n?|\\n/.test(n.arguments[0] ? this.text(n.arguments[0]) : ''))
+                return 'the lines of a text';
+            if (recv && PASS_THROUGH.has(m) && !this.many(n))
+                return this.growth(recv, at, depth + 1);
+            if (m === 'slice')
+                return n.arguments.length > 1 ? null : this.growth(recv, at, depth + 1);
+            return this.many(n);
+        }
+        return null;
+    }
+    /** `const ids = []; for (const row of rows) ids.push(row.id)`: as large as what fills it. */
+    filledFrom(pushes, d, depth) {
+        for (const p of pushes) {
+            const arg = p.arguments[0];
+            if (arg?.type === 'SpreadElement') {
+                const g = this.growth(arg.argument, p, depth);
+                if (g)
+                    return g;
+            }
+            for (const l of this.loops(p))
+                if (l.node.start > (d.pattern.start ?? 0) && l.over) {
+                    const g = this.growth(l.over, l.node, depth);
+                    if (g)
+                        return g;
+                }
+        }
+        return null;
+    }
+    fromInit(init, pattern, name, depth) {
+        if (pattern.type === 'Identifier') {
+            return /^AwaitExpression$/.test(init.type) ? this.answer(init) ?? this.growth(init, init, depth) : this.growth(init, init, depth);
+        }
+        // const { cursor } = findPaginated(...)
+        const b = (0, memory_model_1.bare)(init);
+        if (pattern.type === 'ArrayPattern') { // const [a, b] = await Promise.all([qa, qb])
+            const i = pattern.elements.findIndex((e) => e && patternNames(e).has(name));
+            if ((0, memory_model_1.isCall)(b) && (0, memory_model_1.calleeName)(b) === 'all' && b.arguments[0]?.type === 'ArrayExpression') {
+                const e = b.arguments[0].elements[i];
+                return e && pattern.elements[i].type === 'Identifier' ? this.many((0, memory_model_1.bare)(e)) ?? null : null;
+            }
+            return i === 0 && init.type === 'AwaitExpression' && pattern.elements[0].type === 'Identifier' ? this.answer(init) : null;
+        }
+        if (pattern.type === 'ObjectPattern') {
+            const p = pattern.properties.find((q) => q.type !== 'RestElement' && patternNames(q.value).has(name));
+            const key = p?.key?.name ?? '';
+            if (!p || !PAGE_OF.test(key))
+                return null;
+            return init.type === 'AwaitExpression' ? this.answer(init) : null;
+        }
+        return null;
+    }
+    /** An awaited value: rows if the call reads many things. */
+    answer(init) {
+        const c = (0, memory_model_1.bare)(init);
+        return (0, memory_model_1.isCall)(c) ? this.many(c) : null;
+    }
+    /** Does this call return many records, from a database, an API or a disk? */
+    many(call) {
+        if (!(0, memory_model_1.isCall)(call))
+            return null;
+        const m = (0, memory_model_1.calleeName)(call);
+        if (!m || ONE.test(m) || small(noun(m)))
+            return null;
+        const recv = (0, memory_model_1.isMember)((0, memory_model_1.bare)(call.callee)) ? lastName((0, memory_model_1.bare)(call.callee).object) : '';
+        const waited = this.isAwaited(call);
+        if (/^(readdir|readdirSync|glob|globSync)$/.test(m) || /^(glob|fg|globby|fastGlob)$/.test(recv) && m === 'sync')
+            return 'the files on disk';
+        if (small(recv.replace(/(DAL|DAO|Dao|Dal|Repository|Repo|Model|Service|Store|Collection|Query|Queries|Api|API|Client)$/, '')) && !!recv)
+            return null;
+        if (this.limited(call))
+            return null;
+        // const { cursor } = Rooms.findPaginated(...); ... cursor.toArray()
+        const from = (0, memory_model_1.isMember)((0, memory_model_1.bare)(call.callee)) ? (0, memory_model_1.bare)((0, memory_model_1.bare)(call.callee).object) : null;
+        const made = from?.type === 'Identifier' ? (0, memory_model_1.bare)(this.lookup(from.name, call)?.init) : null;
+        if ((0, memory_model_1.isCall)(made) && this.limited(made))
+            return null;
+        if (MANY.test(m) && (waited || (0, db_call_heuristics_1.classifyDatabaseCall)(call, m, this.db, waited)))
+            return `the records ${m}() returns`;
+        if (waited && m === 'list')
+            return `what ${recv ? `${recv}.` : ''}list() returns`;
+        const db = (0, db_call_heuristics_1.classifyDatabaseCall)(call, m, this.db, waited) ?? (DATA_LAYER.test(recv) && /^(find|get|list|query|select|search|fetch|load)/.test(m) ? 'Data layer' : null);
+        if (db && waited)
+            return `the rows ${recv ? `${recv}.` : ''}${m}() returns`;
+        const r = READ.exec(m);
+        if (waited && r && /[^s]s$|List$|All$/.test(noun(r[2])) && !small(noun(r[2])))
+            return `what ${m}() returns`;
+        return null;
+    }
+    isAwaited(call) {
+        let c = call, p = this.parents.get(call);
+        while (p) {
+            if (p.type === 'AwaitExpression')
+                return true;
+            if ((0, memory_model_1.isMember)(p) && p.object === c || (0, memory_model_1.isCall)(p) && p.callee === c || /^TS|Parenthesized/.test(p.type)) {
+                c = p;
+                p = this.parents.get(p);
+                continue;
+            }
+            if (p.type === 'ArrayExpression') {
+                const q = this.parents.get(p);
+                if ((0, memory_model_1.isCall)(q) && (0, memory_model_1.calleeName)(q) === 'all')
+                    return true;
+            }
+            return false;
+        }
+        return false;
+    }
+    /** `take: 20`, `.limit(10)`: at most a hundred. With an offset, or from `start` to `stop`, it is one page. */
+    limited(call) {
+        const t = this.text(call);
+        if (/\b(skip|offset|page|pageNumber|cursor|after|startAfter)\b\s*[:(,}]/.test(t) && /\b(take|limit|pageSize|perPage|first|size|count)\b\s*[:(,}]/.test(t))
+            return true;
+        if (/[a-z]Paginated|[a-z]Page(d|s?ById)?\b/.test((0, memory_model_1.calleeName)(call)))
+            return true;
+        const args = call.arguments.map((a) => (0, memory_model_1.bare)(a));
+        for (let i = 0; i + 1 < args.length; i++) {
+            const [a, b] = [args[i], args[i + 1]];
+            if (a.type === 'Identifier' && /^(start|from|offset|skip)$/.test(a.name) && b.type === 'Identifier' && /^(stop|end|to|limit|count)$/.test(b.name))
+                return true;
+            if (a.type === 'NumericLiteral' && b.type === 'NumericLiteral' && b.value - a.value > 0 && b.value - a.value <= 100)
+                return true;
+        }
+        const m = /\b(take|limit|pageSize|perPage|first|size)\b\s*[:(]\s*(\d+)/.exec(t);
+        return !!m && Number(m[2]) <= 100;
+    }
+    // ---- what repeats -----------------------------------------------------------------------
+    /** Is there an equality in the test with the searched item on one side only? */
+    keyed(test, item, pass) {
+        const t = (0, memory_model_1.bare)(test);
+        if (!t)
+            return null;
+        if (t.type === 'LogicalExpression' && t.operator === '&&')
+            return this.keyed(t.left, item, pass) ?? this.keyed(t.right, item, pass);
+        if (t.type !== 'BinaryExpression' || !/^===?$/.test(t.operator))
+            return null;
+        const l = valueNames(t.left), r = valueNames(t.right);
+        const [own, other] = meets(l, item) ? [l, r] : [r, l];
+        if (!meets(own, item) || meets(other, item) || meets(own, pass))
+            return null;
+        if (!other.size)
+            return null; // compared with a constant: the same few every time
+        return meets(other, pass) ? 'lookup' : 'same-every-pass';
+    }
+    result(fn) {
+        if (fn.body.type !== 'BlockStatement')
+            return fn.body;
+        const b = fn.body.body;
+        return b.length === 1 && b[0].type === 'ReturnStatement' ? b[0].argument : null;
+    }
+    sites() {
+        const out = [];
+        for (const n of this.nodes) {
+            const s = (0, memory_model_1.isCall)(n) ? this.searchCall(n) ?? this.reduceCopy(n) ?? this.searchLoop(n) : /^For(Of)?Statement$/.test(n.type) ? this.searchLoop(n) : n.type === 'AssignmentExpression' ? this.assignCopy(n) : null;
+            if (s)
+                out.push(s);
+        }
+        return out;
+    }
+    searchCall(n) {
+        const m = (0, memory_model_1.calleeName)(n), callee = (0, memory_model_1.bare)(n.callee);
+        if (!(0, memory_model_1.isMember)(callee) || !(SEARCHES.has(m) || m === 'includes' || m === 'indexOf'))
+            return null;
+        const arg = n.arguments[0];
+        if (!arg)
+            return null;
+        const loops = this.loops(n);
+        if (!loops.length)
+            return null;
+        const pass = new Set(loops.flatMap((l) => [...this.bound(l.node)]));
+        let scan;
+        if (SEARCHES.has(m)) {
+            if (!(0, memory_model_1.isFn)(arg) || !arg.params.length)
+                return null;
+            scan = this.keyed(this.result(arg), patternNames(arg.params[0]), this.without(pass, patternNames(arg.params[0])));
+        }
+        else {
+            const names = valueNames(arg);
+            scan = n.arguments.length === 1 && names.size && meets(names, pass) ? 'lookup' : null;
+        }
+        if (!scan)
+            return null;
+        return this.site(n, callee.object, m, scan, loops);
+    }
+    without(a, b) { return new Set([...a].filter((x) => !b.has(x))); }
+    /**
+     * A loop whose whole body is `if (y.id === x.id) { ... }`, inside a loop over xs: written
+     * with for...of, with an index, or with forEach.
+     */
+    searchLoop(n) {
+        if (n.await)
+            return null;
+        const each = (0, memory_model_1.isCall)(n);
+        const over = each ? ((0, memory_model_1.isMember)((0, memory_model_1.bare)(n.callee)) ? (0, memory_model_1.bare)(n.callee).object : null) : n.type === 'ForOfStatement' ? n.right : this.countedOver(n);
+        const fn = each ? n.arguments[0] : null;
+        if (!over || each && ((0, memory_model_1.calleeName)(n) !== 'forEach' || !(0, memory_model_1.isFn)(fn)))
+            return null;
+        const loops = this.loops(n);
+        if (!loops.length)
+            return null;
+        const block = each ? fn.body : n.body;
+        const body = block.type === 'BlockStatement' ? block.body : [block];
+        const rest = body.filter((s) => s.type !== 'VariableDeclaration');
+        if (rest.length !== 1 || rest[0].type !== 'IfStatement' || rest[0].alternate)
+            return null;
+        const item = new Set();
+        if (each)
+            patternNames(fn.params[0], item);
+        else if (n.type === 'ForOfStatement')
+            patternNames(n.left.type === 'VariableDeclaration' ? n.left.declarations[0].id : n.left, item);
+        else if (n.init?.type === 'VariableDeclaration')
+            for (const d of n.init.declarations)
+                patternNames(d.id, item);
+        if (!item.size)
+            return null;
+        for (const s of body)
+            if (s.type === 'VariableDeclaration')
+                for (const d of s.declarations)
+                    if (d.init && meets(valueNames(d.init), item))
+                        patternNames(d.id, item);
+        const pass = this.without(new Set(loops.flatMap((l) => [...this.bound(l.node)])), item);
+        return this.keyed(rest[0].test, item, pass) === 'lookup' ? this.site(n, over, each ? 'forEach' : 'for', 'lookup', loops) : null;
+    }
+    site(n, over, method, scan, loops) {
+        const names = valueNames(over);
+        const root = (0, memory_model_1.bare)(over);
+        // A collection that belongs to the pass is its own data.
+        const end = loops.findIndex((l) => meets(names, this.bound(l.node)));
+        const outside = end < 0 ? loops : loops.slice(0, end);
+        if (!outside.length)
+            return null;
+        if (outside.some((l) => this.waits(l)))
+            return null;
+        const outer = outside.map((l) => l.over && this.growth(l.over, l.node)).find(Boolean) ?? null;
+        if (!outer)
+            return null;
+        let inner = this.growth(root, n);
+        if (!inner && !small(lastName(root))) {
+            if (outside.some((l) => l.over && this.text((0, memory_model_1.bare)(l.over)) === this.text(root)))
+                inner = 'the same collection';
+            else if (this.grownIn(root, outside.filter((l) => l.over && this.growth(l.over, l.node))))
+                inner = 'filled by the same loop';
+        }
+        if (!inner)
+            return null;
+        return { kind: 'scan', node: n, loop: outside[outside.length - 1].node, method, collection: this.text(root), scan, outer, inner };
+    }
+    /** `seen.push(x)` in the loop, with `seen` declared outside it. */
+    grownIn(root, loops) {
+        const t = this.text(root);
+        if (!/^[\w.$]+$/.test(t))
+            return false;
+        return loops.some((l) => { let hit = false; (0, memory_model_1.walk)((0, memory_model_1.isCall)(l.node) ? l.node.arguments[0] : l.node.body, (x) => { if (!hit && (0, memory_model_1.isCall)(x) && (0, memory_model_1.calleeName)(x) === 'push' && (0, memory_model_1.isMember)((0, memory_model_1.bare)(x.callee)) && this.text((0, memory_model_1.bare)((0, memory_model_1.bare)(x.callee).object)) === t)
+            hit = true; }); return hit; });
+    }
+    /** reduce((acc, x) => ({ ...acc, [x.id]: x }), {}): every pass copies all the ones before. */
+    reduceCopy(n) {
+        if ((0, memory_model_1.calleeName)(n) !== 'reduce' || !(0, memory_model_1.isMember)((0, memory_model_1.bare)(n.callee)))
+            return null;
+        const fn = n.arguments[0];
+        if (!(0, memory_model_1.isFn)(fn) || fn.params[0]?.type !== 'Identifier' || !fn.params[1] || fn.async)
+            return null;
+        const acc = fn.params[0].name, item = patternNames(fn.params[1]);
+        if (fn.params[2])
+            patternNames(fn.params[2], item);
+        (0, memory_model_1.walk)(fn.body, (x) => { if (x.type === 'VariableDeclarator' && x.init && meets(valueNames(x.init), item))
+            patternNames(x.id, item); });
+        const hits = [];
+        const go = (x) => {
+            if (!x || typeof x.type !== 'string' || (0, memory_model_1.isFn)(x))
+                return;
+            if (this.adds(x, acc, item)) {
+                hits.push(x);
+                return;
+            }
+            for (const k of Object.keys(x)) {
+                if (k === 'loc' || k.endsWith('Comments'))
+                    continue;
+                const c = x[k];
+                if (Array.isArray(c))
+                    c.forEach(go);
+                else if (c && typeof c.type === 'string')
+                    go(c);
+            }
+        };
+        go(fn.body);
+        // `{ ...acc, [k]: acc[k] + 1 }` groups: it grows with the groups, not with the items, and there
+        // may be three of them. `{ ...acc, [k]: [...acc[k], x] }` copies the group too, and that grows.
+        let hit = hits[0];
+        if (hit?.type === 'ObjectExpression' && this.reads(fn.body, acc))
+            hit = hits.find((h) => this.copiesGroup(h, acc));
+        if (!hit)
+            return null;
+        const over = (0, memory_model_1.bare)(n.callee).object, grows = this.growth(over, n);
+        if (!grows)
+            return null;
+        return { kind: 'copy', node: hit, loop: n, method: 'reduce', collection: this.text((0, memory_model_1.bare)(over)), outer: grows, inner: grows };
+    }
+    /** for (const x of xs) out = [...out, x]: the same, written as a loop. */
+    assignCopy(n) {
+        if (n.operator !== '=' || n.left.type !== 'Identifier')
+            return null;
+        const loops = this.loops(n), name = n.left.name;
+        if (!loops.length || !this.adds((0, memory_model_1.bare)(n.right), name, new Set(loops.flatMap((l) => [...this.bound(l.node)]))))
+            return null;
+        const d = this.lookup(name, n);
+        // Declared inside the loop, it starts again with every pass.
+        const outside = loops.filter((l) => d?.pattern && !(d.pattern.start >= l.node.start && d.pattern.end <= l.node.end));
+        if (!outside.length || outside.some((l) => this.waits(l)))
+            return null;
+        const grows = outside.map((l) => l.over && this.growth(l.over, l.node)).find(Boolean);
+        if (!grows)
+            return null;
+        return { kind: 'copy', node: n, loop: outside[outside.length - 1].node, method: 'assignment', collection: name, outer: grows, inner: grows };
+    }
+    /** A copy of the accumulator with something of the item's added: it grows with every pass. */
+    adds(x, acc, item) {
+        const spread = (e) => e?.type === 'SpreadElement' && e.argument.type === 'Identifier' && e.argument.name === acc;
+        if (x.type === 'ObjectExpression')
+            return x.properties.some(spread) && x.properties.some((p) => (p.computed && meets(valueNames(p.key), item)) || (p.type === 'SpreadElement' && !spread(p) && meets(valueNames(p.argument), item)));
+        if (x.type === 'ArrayExpression')
+            return x.elements.some(spread) && x.elements.some((e) => e && !spread(e));
+        return (0, memory_model_1.isCall)(x) && (0, memory_model_1.calleeName)(x) === 'concat' && (0, memory_model_1.isMember)((0, memory_model_1.bare)(x.callee)) && (0, memory_model_1.bare)((0, memory_model_1.bare)(x.callee).object).name === acc;
+    }
+    /** `acc[k]` */
+    group(e, acc) { const g = (0, memory_model_1.bare)(e); return (0, memory_model_1.isMember)(g) && g.computed && (0, memory_model_1.bare)(g.object)?.type === 'Identifier' && (0, memory_model_1.bare)(g.object).name === acc; }
+    reads(x, acc) { let hit = false; (0, memory_model_1.walk)(x, (y) => { if (this.group(y, acc))
+        hit = true; }); return hit; }
+    copiesGroup(x, acc) {
+        let hit = false;
+        const of = (e) => this.group(e, acc) || (0, memory_model_1.bare)(e)?.type === 'LogicalExpression' && this.group((0, memory_model_1.bare)(e).left, acc);
+        (0, memory_model_1.walk)(x, (y) => {
+            if (y.type === 'ArrayExpression' && y.elements.some((e) => e?.type === 'SpreadElement' && of(e.argument)))
+                hit = true;
+            if ((0, memory_model_1.isCall)(y) && (0, memory_model_1.calleeName)(y) === 'concat' && (0, memory_model_1.isMember)((0, memory_model_1.bare)(y.callee)) && of((0, memory_model_1.bare)(y.callee).object))
+                hit = true;
+        });
+        return hit;
+    }
+}
+exports.LoopModel = LoopModel;
+//# sourceMappingURL=loop-model.js.map
+
+/***/ }),
+
 /***/ 292:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
 
 /**
- * Loop performance rules — derived from Study 04 (js-loop-detector.ts)
+ * Loop performance rules. The first version came from Study 04 (js-loop-detector.ts);
+ * recalibrated in the Loops story (empirical-study/stories/08-loops, Stage 2).
  *
- * Detects 6 anti-patterns using Babel AST traversal:
- *   loop/regex-in-loop         — regex compiled inside loop body
- *   loop/json-parse-in-loop    — JSON.parse repeated in loop
- *   loop/sequential-await      — await inside loop instead of Promise.all
- *   loop/nested-loops          — O(n²) nested loops
- *   loop/nested-array-methods  — nested forEach/map at depth ≥ 2
- *   loop/chained-array-methods — filter().map() two-pass chain
+ * All are EXPERIMENTAL and off in a default scan.
+ *
+ * `--category loop` runs the two that ask for evidence in the file that the collections grow
+ * (loop-model.ts). On the 25 applications kept apart for scoring they made 51 findings, of
+ * which 24 were real (47%). At least half was the condition, set beforehand, for a default scan:
+ *   loop/array-scan-in-loop    : a collection searched from the start for every item of another
+ *   loop/accumulator-copy      : everything built so far copied again for every item
+ *
+ * `--experimental`, or the id, also runs the five that report the shape of a loop. In 1.8.0
+ * the loop rules made 37,230 findings on the story's 51 applications, about 4% of them real:
+ *   loop/sequential-await      : await inside a loop
+ *   loop/nested-loops          : a loop over an independent collection inside a loop
+ *   loop/nested-array-methods  : an array method two or more loops deep
+ *   loop/regex-in-loop         : a RegExp made inside a loop
+ *   loop/json-parse-in-loop    : JSON.parse inside a loop
+ *
+ * loop/chained-array-methods was removed: its condition could never be true.
  */
 var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
     if (k2 === undefined) k2 = k;
@@ -3298,10 +3964,89 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.loopRules = void 0;
 const traverse_1 = __importDefault(__nccwpck_require__(8254));
 const t = __importStar(__nccwpck_require__(9185));
+const loop_model_1 = __nccwpck_require__(4590);
 const ARRAY_METHODS = new Set(['forEach', 'map', 'filter', 'reduce', 'find', 'findIndex', 'some', 'every', 'flatMap']);
-const CHAINING_SOURCE = new Set(['filter', 'map']);
-const CHAINING_TARGET = new Set(['map', 'filter', 'reduce', 'forEach']);
 const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
+// Code that does not run in a product, or runs once: tests, examples, docs, scripts, vendored
+// and minified bundles, migrations and seeds. Kept here rather than in the shared walker, as
+// the resource and redos rules do, so other categories' figures do not move.
+const NOT_PRODUCT_PATH = new RegExp([
+    String.raw `(^|/)(tests?|__tests__|specs?|__mocks__|__fixtures__|fixtures|cypress|e2e|integration-tests|system-tests?|test-utils)(/|$)`,
+    String.raw `[._-](test|spec|e2e|stories)\.[cm]?[jt]sx?$`,
+    String.raw `(^|/)(examples?|samples?|sandbox|playground|benchmarks?|demos?|docs?|website)(/|$)`,
+    String.raw `(^|/)(scripts|bin)(/|$)`,
+    String.raw `^(tools|etc|dev|utilities)/`,
+    String.raw `(^|/)(vendor|third_party|\.yarn)(/|$)|\.min\.[cm]?js$`,
+    String.raw `(^|/)(migrations?|upgrades?|seeds?|seeders?)(/|$)|\.seed\.|(^|/)(migrate|migration|upgrade)s?\.\w+$`,
+].join('|'), 'i');
+/** A bundle rather than source: any line this long is generated. */
+function looksMinified(content) {
+    let start = 0;
+    while (start < content.length) {
+        const end = content.indexOf('\n', start);
+        const stop = end === -1 ? content.length : end;
+        if (stop - start > 1000)
+            return true;
+        start = stop + 1;
+    }
+    return false;
+}
+const skip = (filePath, content) => NOT_PRODUCT_PATH.test(filePath.replace(/\\/g, '/')) || looksMinified(content);
+// ---------------------------------------------------------------------------
+// Scans and copies, with evidence of size
+// ---------------------------------------------------------------------------
+const short = (s, n = 60) => (s.length > n ? `${s.slice(0, n - 3)}...` : s);
+function siteIssue(site, content, filePath) {
+    const loc = site.node.loc?.start;
+    if (!loc)
+        return null;
+    const at = {
+        file: filePath, line: loc.line, column: loc.column, snippet: snippetAt(content, loc.line),
+        codeBefore: content.slice(site.loop.start, site.loop.end),
+    };
+    const name = `\`${short(site.collection)}\``;
+    if (site.kind === 'copy') {
+        return {
+            id: '', rule: 'loop/accumulator-copy', category: 'loop', severity: 'medium', ...at,
+            title: `Everything built so far is copied for every item (${site.method})`,
+            description: `Each pass makes a new copy of the result and adds to it, so the copying grows with the square ` +
+                `of the number of items. The items are ${site.outer}, and nothing in this file limits them.`,
+            recommendation: 'Add to the accumulator in place (`acc[key] = value`, `acc.push(item)`, `set.add(item)`) and return it. ' +
+                'It is safe when the accumulator was made here, as the initial value of the reduce is.',
+            studyReference: 'Study 04, Loops story',
+            empiricalSpeedup: 'Grows with n',
+            confidence: 0.5,
+        };
+    }
+    const all = site.method === 'filter' || site.method === 'forEach' || site.method === 'for';
+    const has = site.method === 'includes' || site.method === 'some' || site.method === 'indexOf';
+    return {
+        id: '', rule: 'loop/array-scan-in-loop', category: 'loop', severity: 'medium', ...at,
+        title: `${short(site.collection, 40)} is searched from the start for every item`,
+        description: `The loop runs once per item (${site.outer}), and each pass searches ${name} (${site.inner}). ` +
+            `The time grows with one size times the other. Up to about 100 items a plain search is as fast as an index; ` +
+            `the difference shows from about 1,000.`,
+        recommendation: all
+            ? `Group ${name} by the compared key into a Map of arrays once, before the loop, and read the group inside it.`
+            : has
+                ? `Make a Set of the compared values once, before the loop, and use \`set.has(...)\` inside it.`
+                : `Make a Map from the compared key to the item once, before the loop, and use \`map.get(...)\` inside it. ` +
+                    `When a key can occur twice, keep the first one: \`find\` returns the first.`,
+        studyReference: 'Study 04 BM-04, Loops story',
+        empiricalSpeedup: '65x at 10,000 items, none at 100',
+        confidence: 0.5,
+    };
+}
+function detectRepeatedWork(filePath, content, ast) {
+    if (!ast || !/\bawait\b|\.split\(|readdirSync|globSync|\.sync\(/.test(content) || skip(filePath, content))
+        return [];
+    try {
+        return new loop_model_1.LoopModel(ast, content).sites().map((s) => siteIssue(s, content, filePath)).filter((i) => !!i);
+    }
+    catch {
+        return [];
+    }
+}
 function snippetAt(code, line) {
     return (code.split('\n')[line - 1] ?? '').trim().slice(0, 120);
 }
@@ -3473,17 +4218,17 @@ function nestedLoopIssue(path, content, filePath, label) {
     const level = depth + 1;
     return {
         id: '', rule: 'loop/nested-loops', category: 'loop',
-        severity: level >= 3 ? 'high' : 'medium',
+        severity: 'low',
         file: filePath, line: loc.line, column: loc.column,
         title: `Nested ${label} at depth ${level} over an independent collection`,
-        description: `The inner collection does not derive from the outer loop variable, so it is ` +
-            `re-scanned once per outer element — O(n^${level}). Build a Map or Set from it ` +
-            `before the outer loop and look up instead of scanning.`,
+        description: `The inner collection does not derive from the outer loop variable, so all of it is ` +
+            `walked once per outer element. That is fine when every pair is needed or the ` +
+            `collections are small. When the inner loop only looks for a match, a Map or Set does.`,
         snippet: snippetAt(content, loc.line),
-        recommendation: 'Index the inner collection into a Map or Set before the outer loop, then look up by key.',
+        recommendation: 'If the inner loop searches for a match and both sides can reach about 1,000 items, index the inner one into a Map or Set before the outer loop.',
         studyReference: 'Study 04, BM-04',
-        empiricalSpeedup: '64× at n=10,000',
-        confidence: level >= 3 ? 0.7 : 0.6,
+        empiricalSpeedup: '65x at 10,000 items, none at 100',
+        confidence: 0.3,
     };
 }
 /**
@@ -3505,8 +4250,11 @@ function isStaticPattern(arg) {
         return arg.expressions.length === 0;
     return false;
 }
-function detectLoopIssues(filePath, content, ast) {
-    if (!ast)
+// ---------------------------------------------------------------------------
+// The shape rules (experimental)
+// ---------------------------------------------------------------------------
+function detectLoopShapes(filePath, content, ast) {
+    if (!ast || skip(filePath, content))
         return [];
     const issues = [];
     try {
@@ -3530,7 +4278,7 @@ function detectLoopIssues(filePath, content, ast) {
                     recommendation: 'Move the regex to a constant outside the loop if this is a hot path.',
                     studyReference: 'Study 04, BM-01',
                     empiricalSpeedup: '1.03× in V8',
-                    confidence: 0.5,
+                    confidence: 0.2,
                 });
             },
             NewExpression(path) {
@@ -3544,7 +4292,7 @@ function detectLoopIssues(filePath, content, ast) {
                 const staticPattern = isStaticPattern(path.node.arguments?.[0]);
                 issues.push({
                     id: '', rule: 'loop/regex-in-loop', category: 'loop',
-                    severity: staticPattern ? 'low' : 'medium',
+                    severity: 'low',
                     file: filePath, line: loc.line, column: loc.column,
                     title: staticPattern
                         ? 'new RegExp() with a fixed pattern inside loop'
@@ -3561,7 +4309,7 @@ function detectLoopIssues(filePath, content, ast) {
                         : 'Build the pattern before the loop, or memoise compiled RegExp objects keyed by pattern string.',
                     studyReference: 'Study 04, BM-01',
                     empiricalSpeedup: staticPattern ? '1.03× in V8' : 'Compilation cost per iteration',
-                    confidence: staticPattern ? 0.5 : 0.75,
+                    confidence: 0.3,
                 });
             },
             CallExpression(path) {
@@ -3576,15 +4324,15 @@ function detectLoopIssues(filePath, content, ast) {
                         const obj = node.callee.object;
                         if (t.isIdentifier(obj, { name: 'JSON' }) && isInsideLoop(path)) {
                             issues.push({
-                                id: '', rule: 'loop/json-parse-in-loop', category: 'loop', severity: 'high',
+                                id: '', rule: 'loop/json-parse-in-loop', category: 'loop', severity: 'low',
                                 file: filePath, line: loc.line, column: loc.column,
                                 title: 'JSON.parse() inside loop',
-                                description: 'Same JSON parsed on every iteration. Parse once before the loop.',
+                                description: 'If the text is the same on every pass, one parse before the loop is enough. If every item brings its own text, or this makes a copy for each item, there is nothing to change.',
                                 snippet: snippetAt(content, loc.line),
-                                recommendation: 'Move `JSON.parse(...)` before the loop and store the result.',
+                                recommendation: 'Move `JSON.parse(...)` before the loop only if its input does not change inside it.',
                                 studyReference: 'Study 04, BM-02',
-                                empiricalSpeedup: '46× at n=100,000',
-                                confidence: 0.9,
+                                empiricalSpeedup: '46x at n=100,000, when the text is the same',
+                                confidence: 0.2,
                             });
                         }
                     }
@@ -3593,52 +4341,33 @@ function detectLoopIssues(filePath, content, ast) {
                         const depth = countLoopDepth(path);
                         if (depth >= 2) {
                             issues.push({
-                                id: '', rule: 'loop/nested-array-methods', category: 'loop', severity: 'medium',
+                                id: '', rule: 'loop/nested-array-methods', category: 'loop', severity: 'low',
                                 file: filePath, line: loc.line, column: loc.column,
                                 title: `Nested .${prop.name}() at loop depth ${depth}`,
-                                description: `Array method at depth ${depth} — consider flattening to a single-pass loop.`,
+                                description: `An array method inside ${depth} loops. Usually it walks the item's own children, which is linear in all.`,
                                 snippet: snippetAt(content, loc.line),
-                                recommendation: 'Flatten nested array methods into a single explicit for-loop.',
+                                recommendation: 'Look at it only if it searches one large collection for every item of another.',
                                 studyReference: 'Study 04, BM-05',
-                                empiricalSpeedup: '6× at large n',
-                                confidence: 0.7,
+                                empiricalSpeedup: 'None by itself',
+                                confidence: 0.2,
                             });
-                        }
-                        // Chained array methods: .filter().map()
-                        if (t.isMemberExpression(node.callee.object) &&
-                            t.isCallExpression(node.callee.object) &&
-                            t.isMemberExpression(node.callee.object.callee)) {
-                            const innerCallee = node.callee.object.callee;
-                            if (t.isIdentifier(innerCallee.property) &&
-                                CHAINING_SOURCE.has(innerCallee.property.name) &&
-                                CHAINING_TARGET.has(prop.name)) {
-                                issues.push({
-                                    id: '', rule: 'loop/chained-array-methods', category: 'loop', severity: 'medium',
-                                    file: filePath, line: loc.line, column: loc.column,
-                                    title: `Chained .${innerCallee.property.name}().${prop.name}()`,
-                                    description: `Two-pass chain creates intermediate array. Fuse into single .reduce() or for-loop.`,
-                                    snippet: snippetAt(content, loc.line),
-                                    recommendation: 'Fuse chained .filter().map() into a single .reduce() or for-loop.',
-                                    studyReference: 'Study 04, BM-06',
-                                    empiricalSpeedup: '1.5–2× at large n',
-                                    confidence: 0.65,
-                                });
-                            }
                         }
                     }
                 }
                 // Sequential await in loop
                 if (t.isAwaitExpression(path.parent) && isInsideLoop(path)) {
                     issues.push({
-                        id: '', rule: 'loop/sequential-await', category: 'loop', severity: 'high',
+                        id: '', rule: 'loop/sequential-await', category: 'loop', severity: 'low',
                         file: filePath, line: loc.line, column: loc.column,
-                        title: 'await inside loop — sequential async I/O',
-                        description: 'Each iteration waits for the previous request. Use Promise.all() for parallelism.',
+                        title: 'await inside a loop',
+                        description: 'Each pass waits for the one before. Often that is the point: writes in order, a limit on load, ' +
+                            'one connection or transaction, or stopping at the first failure. Where the passes do not depend ' +
+                            'on each other, they can run together.',
                         snippet: snippetAt(content, loc.line),
-                        recommendation: 'Collect promises in an array and use `await Promise.all(promises)`.',
+                        recommendation: 'If the passes are independent, use one query for all items, or run them together with a limit. `Promise.all` over an unbounded list can exhaust connections, and it does not stop at the first failure.',
                         studyReference: 'Study 04, BM-03',
-                        empiricalSpeedup: 'Speedup proportional to n (linear)',
-                        confidence: 0.9,
+                        empiricalSpeedup: 'Up to the number of passes run at once',
+                        confidence: 0.3,
                     });
                 }
             },
@@ -3664,28 +4393,32 @@ function detectLoopIssues(filePath, content, ast) {
 // ---------------------------------------------------------------------------
 exports.loopRules = [
     {
-        id: 'loop/regex-in-loop', name: 'Regex in Loop', category: 'loop', severity: 'medium',
-        filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopIssues,
+        id: 'loop/array-scan-in-loop', name: 'Array Scan in Loop', category: 'loop', severity: 'medium', experimental: true,
+        filePatterns: JS_PATTERNS, needsAst: true, detect: detectRepeatedWork,
     },
     {
-        id: 'loop/json-parse-in-loop', name: 'JSON.parse in Loop', category: 'loop', severity: 'high',
-        filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopIssues,
+        id: 'loop/accumulator-copy', name: 'Accumulator Copy', category: 'loop', severity: 'medium', experimental: true,
+        filePatterns: JS_PATTERNS, needsAst: true, detect: detectRepeatedWork,
     },
     {
-        id: 'loop/sequential-await', name: 'Sequential Await in Loop', category: 'loop', severity: 'high',
-        filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopIssues,
+        id: 'loop/sequential-await', name: 'Sequential Await in Loop', category: 'loop', severity: 'low', experimental: 'by-id',
+        filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopShapes,
     },
     {
-        id: 'loop/nested-loops', name: 'Nested Loops', category: 'loop', severity: 'medium',
-        filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopIssues,
+        id: 'loop/nested-loops', name: 'Nested Loops', category: 'loop', severity: 'low', experimental: 'by-id',
+        filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopShapes,
     },
     {
-        id: 'loop/nested-array-methods', name: 'Nested Array Methods', category: 'loop', severity: 'medium',
-        filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopIssues,
+        id: 'loop/nested-array-methods', name: 'Nested Array Methods', category: 'loop', severity: 'low', experimental: 'by-id',
+        filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopShapes,
     },
     {
-        id: 'loop/chained-array-methods', name: 'Chained Array Methods', category: 'loop', severity: 'medium',
-        filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopIssues,
+        id: 'loop/regex-in-loop', name: 'Regex in Loop', category: 'loop', severity: 'low', experimental: 'by-id',
+        filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopShapes,
+    },
+    {
+        id: 'loop/json-parse-in-loop', name: 'JSON.parse in Loop', category: 'loop', severity: 'low', experimental: 'by-id',
+        filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopShapes,
     },
 ];
 //# sourceMappingURL=loop-rules.js.map

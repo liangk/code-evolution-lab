@@ -42,14 +42,16 @@ instead — it bundles this package.
 | **N+1** | ORM/DB calls made once per loop iteration instead of a batched query | Study 01 — N+1 Query |
 | **Blocking I/O** | Sync file, crypto, child-process, and DB calls that block the event loop | Study 02 — Blocking I/O |
 | **Memory** | React/Vue/Angular cleanup issues, listener leaks, timer leaks, subscription leaks, observer leaks | Study 03 — Memory Leaks |
-| **Loop** | Nested loops, sequential await, regex/JSON work inside loops, nested/chained array methods | Study 04 — Loop Performance |
+| **Loop** (experimental) | A list searched again for every item, an accumulator copied for every item, both only where the file shows the lists grow; by rule id, also await, regex, `JSON.parse` and nested loops inside loops | Study 04 — Loop Performance |
 | **Index** | Missing Prisma foreign-key, filter, sort, and composite indexes | Study 05 — Missing Index |
-| **Resource** | Unclosed connections, streams, and file handles | Study 06 — Resource Leaks |
+| **Resource** (experimental) | Unclosed connections, streams, and file handles | Study 06 — Resource Leaks |
 | **Bundle** | Heavy package imports and namespace imports that defeat tree-shaking | Study 07 — Bundle Bloat |
 | **DOM** | DOM manipulation in loops, innerHTML XSS risk, document.write() | Study 08 — DOM Manipulation |
 | **Payload** | Unbounded queries (ORM finders and query builders), unpaginated API and GraphQL responses, deep relation includes, `SELECT *` sent to a database | Study 09 — Large Payloads |
 | **ReDoS** | Regex patterns vulnerable to catastrophic backtracking | Study 10 — ReDoS |
 | **Caching** | Repeated expensive calls and uncached API/DB calls in hot paths | Study 11 — Caching |
+
+Experimental rules do not run in a default scan, because most of what they report is not a real problem. Name their category in `categories`, name the rule in `rules`, or set `includeExperimental`.
 
 Every issue emitted by the engine carries rule metadata, severity, a recommendation, and research context such as `studyReference` and `empiricalSpeedup` when available.
 
@@ -151,7 +153,7 @@ across 2,961 public schemas; the cross-check is in
 ```typescript
 interface DiagnosticIssue {
   id: string;
-  rule: string;              // e.g. "loop/regex-in-loop"
+  rule: string;              // e.g. "loop/array-scan-in-loop"
   category: DiagnosticCategory;
   severity: Severity;
   file: string;

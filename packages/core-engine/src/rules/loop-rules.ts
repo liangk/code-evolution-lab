@@ -1,23 +1,118 @@
 /**
- * Loop performance rules — derived from Study 04 (js-loop-detector.ts)
+ * Loop performance rules. The first version came from Study 04 (js-loop-detector.ts);
+ * recalibrated in the Loops story (empirical-study/stories/08-loops, Stage 2).
  *
- * Detects 6 anti-patterns using Babel AST traversal:
- *   loop/regex-in-loop         — regex compiled inside loop body
- *   loop/json-parse-in-loop    — JSON.parse repeated in loop
- *   loop/sequential-await      — await inside loop instead of Promise.all
- *   loop/nested-loops          — O(n²) nested loops
- *   loop/nested-array-methods  — nested forEach/map at depth ≥ 2
- *   loop/chained-array-methods — filter().map() two-pass chain
+ * All are EXPERIMENTAL and off in a default scan.
+ *
+ * `--category loop` runs the two that ask for evidence in the file that the collections grow
+ * (loop-model.ts). On the 25 applications kept apart for scoring they made 51 findings, of
+ * which 24 were real (47%). At least half was the condition, set beforehand, for a default scan:
+ *   loop/array-scan-in-loop    : a collection searched from the start for every item of another
+ *   loop/accumulator-copy      : everything built so far copied again for every item
+ *
+ * `--experimental`, or the id, also runs the five that report the shape of a loop. In 1.8.0
+ * the loop rules made 37,230 findings on the story's 51 applications, about 4% of them real:
+ *   loop/sequential-await      : await inside a loop
+ *   loop/nested-loops          : a loop over an independent collection inside a loop
+ *   loop/nested-array-methods  : an array method two or more loops deep
+ *   loop/regex-in-loop         : a RegExp made inside a loop
+ *   loop/json-parse-in-loop    : JSON.parse inside a loop
+ *
+ * loop/chained-array-methods was removed: its condition could never be true.
  */
 
 import traverse from '@babel/traverse';
 import * as t from '@babel/types';
 import type { RuleDefinition, DiagnosticIssue } from '../types';
+import { LoopModel, type LoopSite } from './loop-model';
 
 const ARRAY_METHODS = new Set(['forEach', 'map', 'filter', 'reduce', 'find', 'findIndex', 'some', 'every', 'flatMap']);
-const CHAINING_SOURCE = new Set(['filter', 'map']);
-const CHAINING_TARGET = new Set(['map', 'filter', 'reduce', 'forEach']);
 const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
+
+// Code that does not run in a product, or runs once: tests, examples, docs, scripts, vendored
+// and minified bundles, migrations and seeds. Kept here rather than in the shared walker, as
+// the resource and redos rules do, so other categories' figures do not move.
+const NOT_PRODUCT_PATH = new RegExp([
+  String.raw`(^|/)(tests?|__tests__|specs?|__mocks__|__fixtures__|fixtures|cypress|e2e|integration-tests|system-tests?|test-utils)(/|$)`,
+  String.raw`[._-](test|spec|e2e|stories)\.[cm]?[jt]sx?$`,
+  String.raw`(^|/)(examples?|samples?|sandbox|playground|benchmarks?|demos?|docs?|website)(/|$)`,
+  String.raw`(^|/)(scripts|bin)(/|$)`,
+  String.raw`^(tools|etc|dev|utilities)/`,
+  String.raw`(^|/)(vendor|third_party|\.yarn)(/|$)|\.min\.[cm]?js$`,
+  String.raw`(^|/)(migrations?|upgrades?|seeds?|seeders?)(/|$)|\.seed\.|(^|/)(migrate|migration|upgrade)s?\.\w+$`,
+].join('|'), 'i');
+
+/** A bundle rather than source: any line this long is generated. */
+function looksMinified(content: string): boolean {
+  let start = 0;
+  while (start < content.length) {
+    const end = content.indexOf('\n', start);
+    const stop = end === -1 ? content.length : end;
+    if (stop - start > 1000) return true;
+    start = stop + 1;
+  }
+  return false;
+}
+const skip = (filePath: string, content: string): boolean => NOT_PRODUCT_PATH.test(filePath.replace(/\\/g, '/')) || looksMinified(content);
+
+// ---------------------------------------------------------------------------
+// Scans and copies, with evidence of size
+// ---------------------------------------------------------------------------
+
+const short = (s: string, n = 60): string => (s.length > n ? `${s.slice(0, n - 3)}...` : s);
+
+function siteIssue(site: LoopSite, content: string, filePath: string): DiagnosticIssue | null {
+  const loc = site.node.loc?.start;
+  if (!loc) return null;
+  const at = {
+    file: filePath, line: loc.line, column: loc.column, snippet: snippetAt(content, loc.line),
+    codeBefore: content.slice(site.loop.start, site.loop.end),
+  };
+  const name = `\`${short(site.collection)}\``;
+  if (site.kind === 'copy') {
+    return {
+      id: '', rule: 'loop/accumulator-copy', category: 'loop', severity: 'medium', ...at,
+      title: `Everything built so far is copied for every item (${site.method})`,
+      description:
+        `Each pass makes a new copy of the result and adds to it, so the copying grows with the square ` +
+        `of the number of items. The items are ${site.outer}, and nothing in this file limits them.`,
+      recommendation:
+        'Add to the accumulator in place (`acc[key] = value`, `acc.push(item)`, `set.add(item)`) and return it. ' +
+        'It is safe when the accumulator was made here, as the initial value of the reduce is.',
+      studyReference: 'Study 04, Loops story',
+      empiricalSpeedup: 'Grows with n',
+      confidence: 0.5,
+    };
+  }
+  const all = site.method === 'filter' || site.method === 'forEach' || site.method === 'for';
+  const has = site.method === 'includes' || site.method === 'some' || site.method === 'indexOf';
+  return {
+    id: '', rule: 'loop/array-scan-in-loop', category: 'loop', severity: 'medium', ...at,
+    title: `${short(site.collection, 40)} is searched from the start for every item`,
+    description:
+      `The loop runs once per item (${site.outer}), and each pass searches ${name} (${site.inner}). ` +
+      `The time grows with one size times the other. Up to about 100 items a plain search is as fast as an index; ` +
+      `the difference shows from about 1,000.`,
+    recommendation: all
+      ? `Group ${name} by the compared key into a Map of arrays once, before the loop, and read the group inside it.`
+      : has
+        ? `Make a Set of the compared values once, before the loop, and use \`set.has(...)\` inside it.`
+        : `Make a Map from the compared key to the item once, before the loop, and use \`map.get(...)\` inside it. ` +
+          `When a key can occur twice, keep the first one: \`find\` returns the first.`,
+    studyReference: 'Study 04 BM-04, Loops story',
+    empiricalSpeedup: '65x at 10,000 items, none at 100',
+    confidence: 0.5,
+  };
+}
+
+function detectRepeatedWork(filePath: string, content: string, ast: any): DiagnosticIssue[] {
+  if (!ast || !/\bawait\b|\.split\(|readdirSync|globSync|\.sync\(/.test(content) || skip(filePath, content)) return [];
+  try {
+    return new LoopModel(ast, content).sites().map((s) => siteIssue(s, content, filePath)).filter((i): i is DiagnosticIssue => !!i);
+  } catch {
+    return [];
+  }
+}
 
 function snippetAt(code: string, line: number): string {
   return (code.split('\n')[line - 1] ?? '').trim().slice(0, 120);
@@ -170,18 +265,18 @@ function nestedLoopIssue(path: any, content: string, filePath: string, label: st
   const level = depth + 1;
   return {
     id: '', rule: 'loop/nested-loops', category: 'loop',
-    severity: level >= 3 ? 'high' : 'medium',
+    severity: 'low',
     file: filePath, line: loc.line, column: loc.column,
     title: `Nested ${label} at depth ${level} over an independent collection`,
     description:
-      `The inner collection does not derive from the outer loop variable, so it is ` +
-      `re-scanned once per outer element — O(n^${level}). Build a Map or Set from it ` +
-      `before the outer loop and look up instead of scanning.`,
+      `The inner collection does not derive from the outer loop variable, so all of it is ` +
+      `walked once per outer element. That is fine when every pair is needed or the ` +
+      `collections are small. When the inner loop only looks for a match, a Map or Set does.`,
     snippet: snippetAt(content, loc.line),
-    recommendation: 'Index the inner collection into a Map or Set before the outer loop, then look up by key.',
+    recommendation: 'If the inner loop searches for a match and both sides can reach about 1,000 items, index the inner one into a Map or Set before the outer loop.',
     studyReference: 'Study 04, BM-04',
-    empiricalSpeedup: '64× at n=10,000',
-    confidence: level >= 3 ? 0.7 : 0.6,
+    empiricalSpeedup: '65x at 10,000 items, none at 100',
+    confidence: 0.3,
   };
 }
 
@@ -202,8 +297,12 @@ function isStaticPattern(arg: any): boolean {
   return false;
 }
 
-function detectLoopIssues(filePath: string, content: string, ast: any): DiagnosticIssue[] {
-  if (!ast) return [];
+// ---------------------------------------------------------------------------
+// The shape rules (experimental)
+// ---------------------------------------------------------------------------
+
+function detectLoopShapes(filePath: string, content: string, ast: any): DiagnosticIssue[] {
+  if (!ast || skip(filePath, content)) return [];
   const issues: DiagnosticIssue[] = [];
 
   try {
@@ -227,7 +326,7 @@ function detectLoopIssues(filePath: string, content: string, ast: any): Diagnost
           recommendation: 'Move the regex to a constant outside the loop if this is a hot path.',
           studyReference: 'Study 04, BM-01',
           empiricalSpeedup: '1.03× in V8',
-          confidence: 0.5,
+          confidence: 0.2,
         });
       },
 
@@ -240,7 +339,7 @@ function detectLoopIssues(filePath: string, content: string, ast: any): Diagnost
         const staticPattern = isStaticPattern(path.node.arguments?.[0]);
         issues.push({
           id: '', rule: 'loop/regex-in-loop', category: 'loop',
-          severity: staticPattern ? 'low' : 'medium',
+          severity: 'low',
           file: filePath, line: loc.line, column: loc.column,
           title: staticPattern
             ? 'new RegExp() with a fixed pattern inside loop'
@@ -257,7 +356,7 @@ function detectLoopIssues(filePath: string, content: string, ast: any): Diagnost
             : 'Build the pattern before the loop, or memoise compiled RegExp objects keyed by pattern string.',
           studyReference: 'Study 04, BM-01',
           empiricalSpeedup: staticPattern ? '1.03× in V8' : 'Compilation cost per iteration',
-          confidence: staticPattern ? 0.5 : 0.75,
+          confidence: 0.3,
         });
       },
 
@@ -274,15 +373,15 @@ function detectLoopIssues(filePath: string, content: string, ast: any): Diagnost
             const obj = node.callee.object;
             if (t.isIdentifier(obj, { name: 'JSON' }) && isInsideLoop(path)) {
               issues.push({
-                id: '', rule: 'loop/json-parse-in-loop', category: 'loop', severity: 'high',
+                id: '', rule: 'loop/json-parse-in-loop', category: 'loop', severity: 'low',
                 file: filePath, line: loc.line, column: loc.column,
                 title: 'JSON.parse() inside loop',
-                description: 'Same JSON parsed on every iteration. Parse once before the loop.',
+                description: 'If the text is the same on every pass, one parse before the loop is enough. If every item brings its own text, or this makes a copy for each item, there is nothing to change.',
                 snippet: snippetAt(content, loc.line),
-                recommendation: 'Move `JSON.parse(...)` before the loop and store the result.',
+                recommendation: 'Move `JSON.parse(...)` before the loop only if its input does not change inside it.',
                 studyReference: 'Study 04, BM-02',
-                empiricalSpeedup: '46× at n=100,000',
-                confidence: 0.9,
+                empiricalSpeedup: '46x at n=100,000, when the text is the same',
+                confidence: 0.2,
               });
             }
           }
@@ -292,42 +391,16 @@ function detectLoopIssues(filePath: string, content: string, ast: any): Diagnost
             const depth = countLoopDepth(path);
             if (depth >= 2) {
               issues.push({
-                id: '', rule: 'loop/nested-array-methods', category: 'loop', severity: 'medium',
+                id: '', rule: 'loop/nested-array-methods', category: 'loop', severity: 'low',
                 file: filePath, line: loc.line, column: loc.column,
                 title: `Nested .${prop.name}() at loop depth ${depth}`,
-                description: `Array method at depth ${depth} — consider flattening to a single-pass loop.`,
+                description: `An array method inside ${depth} loops. Usually it walks the item's own children, which is linear in all.`,
                 snippet: snippetAt(content, loc.line),
-                recommendation: 'Flatten nested array methods into a single explicit for-loop.',
+                recommendation: 'Look at it only if it searches one large collection for every item of another.',
                 studyReference: 'Study 04, BM-05',
-                empiricalSpeedup: '6× at large n',
-                confidence: 0.7,
+                empiricalSpeedup: 'None by itself',
+                confidence: 0.2,
               });
-            }
-
-            // Chained array methods: .filter().map()
-            if (
-              t.isMemberExpression(node.callee.object) &&
-              t.isCallExpression(node.callee.object) &&
-              t.isMemberExpression((node.callee.object as t.CallExpression).callee)
-            ) {
-              const innerCallee = (node.callee.object as t.CallExpression).callee as t.MemberExpression;
-              if (
-                t.isIdentifier(innerCallee.property) &&
-                CHAINING_SOURCE.has(innerCallee.property.name) &&
-                CHAINING_TARGET.has(prop.name)
-              ) {
-                issues.push({
-                  id: '', rule: 'loop/chained-array-methods', category: 'loop', severity: 'medium',
-                  file: filePath, line: loc.line, column: loc.column,
-                  title: `Chained .${innerCallee.property.name}().${prop.name}()`,
-                  description: `Two-pass chain creates intermediate array. Fuse into single .reduce() or for-loop.`,
-                  snippet: snippetAt(content, loc.line),
-                  recommendation: 'Fuse chained .filter().map() into a single .reduce() or for-loop.',
-                  studyReference: 'Study 04, BM-06',
-                  empiricalSpeedup: '1.5–2× at large n',
-                  confidence: 0.65,
-                });
-              }
             }
           }
         }
@@ -335,15 +408,18 @@ function detectLoopIssues(filePath: string, content: string, ast: any): Diagnost
         // Sequential await in loop
         if (t.isAwaitExpression(path.parent) && isInsideLoop(path)) {
           issues.push({
-            id: '', rule: 'loop/sequential-await', category: 'loop', severity: 'high',
+            id: '', rule: 'loop/sequential-await', category: 'loop', severity: 'low',
             file: filePath, line: loc.line, column: loc.column,
-            title: 'await inside loop — sequential async I/O',
-            description: 'Each iteration waits for the previous request. Use Promise.all() for parallelism.',
+            title: 'await inside a loop',
+            description:
+              'Each pass waits for the one before. Often that is the point: writes in order, a limit on load, ' +
+              'one connection or transaction, or stopping at the first failure. Where the passes do not depend ' +
+              'on each other, they can run together.',
             snippet: snippetAt(content, loc.line),
-            recommendation: 'Collect promises in an array and use `await Promise.all(promises)`.',
+            recommendation: 'If the passes are independent, use one query for all items, or run them together with a limit. `Promise.all` over an unbounded list can exhaust connections, and it does not stop at the first failure.',
             studyReference: 'Study 04, BM-03',
-            empiricalSpeedup: 'Speedup proportional to n (linear)',
-            confidence: 0.9,
+            empiricalSpeedup: 'Up to the number of passes run at once',
+            confidence: 0.3,
           });
         }
       },
@@ -371,27 +447,31 @@ function detectLoopIssues(filePath: string, content: string, ast: any): Diagnost
 
 export const loopRules: RuleDefinition[] = [
   {
-    id: 'loop/regex-in-loop', name: 'Regex in Loop', category: 'loop', severity: 'medium',
-    filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopIssues,
+    id: 'loop/array-scan-in-loop', name: 'Array Scan in Loop', category: 'loop', severity: 'medium', experimental: true,
+    filePatterns: JS_PATTERNS, needsAst: true, detect: detectRepeatedWork,
   },
   {
-    id: 'loop/json-parse-in-loop', name: 'JSON.parse in Loop', category: 'loop', severity: 'high',
-    filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopIssues,
+    id: 'loop/accumulator-copy', name: 'Accumulator Copy', category: 'loop', severity: 'medium', experimental: true,
+    filePatterns: JS_PATTERNS, needsAst: true, detect: detectRepeatedWork,
   },
   {
-    id: 'loop/sequential-await', name: 'Sequential Await in Loop', category: 'loop', severity: 'high',
-    filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopIssues,
+    id: 'loop/sequential-await', name: 'Sequential Await in Loop', category: 'loop', severity: 'low', experimental: 'by-id',
+    filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopShapes,
   },
   {
-    id: 'loop/nested-loops', name: 'Nested Loops', category: 'loop', severity: 'medium',
-    filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopIssues,
+    id: 'loop/nested-loops', name: 'Nested Loops', category: 'loop', severity: 'low', experimental: 'by-id',
+    filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopShapes,
   },
   {
-    id: 'loop/nested-array-methods', name: 'Nested Array Methods', category: 'loop', severity: 'medium',
-    filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopIssues,
+    id: 'loop/nested-array-methods', name: 'Nested Array Methods', category: 'loop', severity: 'low', experimental: 'by-id',
+    filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopShapes,
   },
   {
-    id: 'loop/chained-array-methods', name: 'Chained Array Methods', category: 'loop', severity: 'medium',
-    filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopIssues,
+    id: 'loop/regex-in-loop', name: 'Regex in Loop', category: 'loop', severity: 'low', experimental: 'by-id',
+    filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopShapes,
+  },
+  {
+    id: 'loop/json-parse-in-loop', name: 'JSON.parse in Loop', category: 'loop', severity: 'low', experimental: 'by-id',
+    filePatterns: JS_PATTERNS, needsAst: true, detect: detectLoopShapes,
   },
 ];

@@ -7,6 +7,41 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+The loop rules were scored on 51 open-source applications. In 1.8.0 they made 37,230
+findings there, 23,869 of them `high`. About 4% were a real problem.
+
+### Upgrading
+
+- **The `loop` rules no longer run in a default scan**, like the resource rules. Scores go
+  up, and a baseline made with an older version shows every loop finding as fixed.
+- **`--category loop` runs two new rules** instead of the old six. The old ones need
+  `--experimental`.
+- **`loop/chained-array-methods` is gone.** Its condition could never be true, so it never
+  reported anything.
+
+### Added
+
+- `loop/array-scan-in-loop`: a list searched from the start for every item of another
+  (`find`, `filter`, `some`, `includes`, `indexOf`, or an inner loop that only looks for a
+  match).
+- `loop/accumulator-copy`: everything built so far copied again for every item
+  (`{ ...acc, [id]: x }`, `[...acc, x]`, `acc.concat(x)`).
+- Both report only where the file shows that the lists grow, such as rows from a database.
+  On 25 applications kept apart for scoring they made 51 findings, and 24 were real (47%).
+- `--experimental` runs every experimental rule.
+
+### Changed
+
+- `loop/sequential-await`, `loop/nested-loops`, `loop/nested-array-methods`,
+  `loop/regex-in-loop` and `loop/json-parse-in-loop` are `low`, and say when there is
+  nothing to change. `sequential-await` no longer advises `Promise.all` without a limit.
+- Loop rules leave out tests, scripts, examples, migrations and minified files.
+
+### Fixed
+
+- Files with `accessor` fields (Lit) or Flow types are read. They were skipped without a
+  word, by every rule: 762 files in the 71 repositories of the Loops story.
+
 ## [1.8.0] - 2026-12-30
 
 The ReDoS rules were rebuilt against every regex in the 313 repositories of the

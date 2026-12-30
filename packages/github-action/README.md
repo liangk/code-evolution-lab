@@ -49,14 +49,14 @@ On every pull request, this action:
 
 | Category | New | Resolved | Total |
 |----------|-----|----------|-------|
-| loop     | +2  | -1       | 19    |
+| n1       | +2  | -1       | 19    |
 | memory   | 0   | 0        | 12    |
 
 ### New Issues in This PR
 
-🟠 **[loop/nested-loops]** `src/services/matcher.ts:89`
-> Potential O(n²) — consider Map/Set lookup for O(n).
-> *Study 04, BM-04 — 64× at n=10,000*
+🟠 **[n1/query-in-loop]** `src/services/matcher.ts:89`
+> Database call inside a loop: one query per item.
+> *Study 01*
 
 **Score: 71/100** 📉 (was 73 — -2)
 ```
@@ -140,9 +140,9 @@ The action looks for `.codeevolution/baseline.json` at the repo root first, then
 | **N+1** | 1 anti-pattern (ORM/DB call inside a loop) | Study 01: N+1 Query |
 | **Blocking I/O** | 4 anti-patterns (sync file, crypto, child-process, DB) | Study 02: Blocking I/O |
 | **Memory** | 6 anti-patterns (useEffect, listeners, timers, subscriptions) | Study 03: Memory Leaks |
-| **Loop** | 6 anti-patterns (regex, JSON.parse, await, nested, chained) | Study 04: Loop Performance |
+| **Loop** | Experimental, not run by the action (use the CLI with `--category loop`) | Study 04: Loop Performance |
 | **Index** | 4 anti-patterns (FK, filter, sort, composite — Prisma) | Study 05: Missing Index |
-| **Resource** | 3 anti-patterns (connections, streams, file handles) | Study 06: Resource Leaks |
+| **Resource** | Experimental, not run by the action (use the CLI with `--category resource`) | Study 06: Resource Leaks |
 | **Bundle** | 2 anti-patterns (heavy packages, namespace imports) | Study 07: Bundle Bloat |
 | **DOM** | 3 anti-patterns (loop manipulation, innerHTML XSS, document.write) | Study 08: DOM Manipulation |
 | **Payload** | 6 anti-patterns (unbounded queries, large returns, API responses, unbounded GraphQL, deep includes, select-star) | Study 09: Large Payloads |

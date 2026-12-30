@@ -18,7 +18,8 @@ function analyze(code: string): DiagnosticIssue[] {
     plugins: ['jsx', 'typescript'],
     errorRecovery: true,
   });
-  return loopRules[0].detect('case.ts', code, ast);
+  const shapes = loopRules.find(r => r.id === 'loop/regex-in-loop')!;
+  return shapes.detect('case.ts', code, ast);
 }
 
 function regexIssues(code: string): DiagnosticIssue[] {
@@ -52,7 +53,7 @@ describe('loop/regex-in-loop severity', () => {
     expect(issues[0].severity).toBe('low');
   });
 
-  it('reports new RegExp() with a computed pattern as medium', () => {
+  it('reports new RegExp() with a computed pattern, with a title of its own', () => {
     const issues = regexIssues(`
       function find(fields, lines) {
         for (const field of fields) {
@@ -61,7 +62,7 @@ describe('loop/regex-in-loop severity', () => {
         }
       }
     `);
-    expect(issues.some(i => i.severity === 'medium')).toBe(true);
+    expect(issues.map(i => [i.title, i.severity])).toEqual([['new RegExp() with a computed pattern inside loop', 'low']]);
   });
 
   it('does not report a regex outside any loop', () => {
