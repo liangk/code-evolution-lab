@@ -29,9 +29,12 @@ permissions:
 
 env:
   FIXTURES: packages/core-engine/src/__tests__/fixtures
-  # Categories a default scan of the fixtures must report. The resource rules are
-  # experimental since 1.6.0 and off by default, so resource must not appear.
-  EXPECTED_CATEGORIES: blocking-io bundle caching dom index loop memory n1 payload redos
+  # Categories a default scan of the fixtures must report. resource (since 1.6.0) and
+  # loop, dom and caching (since 2.0.0) are experimental and off by default, so they
+  # must not appear.
+  EXPECTED_CATEGORIES: blocking-io bundle index memory n1 payload redos
+  # The v1 tag stays on 1.8.0, which still ran loop, dom and caching by default.
+  EXPECTED_CATEGORIES_V1: blocking-io bundle caching dom index loop memory n1 payload redos
 
 jobs:
   dist-fresh:
@@ -127,8 +130,8 @@ jobs:
         run: |
           test "${{ steps.gate.outcome }}" = "failure" || { echo "::error::fail-on critical did not fail (outcome=${{ steps.gate.outcome }})"; exit 1; }
 
-  published-refs:
-    # What users actually get when they follow the README.
+  # What users actually get when they follow the README.
+  published-v1:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -139,8 +142,39 @@ jobs:
           severity: low
           fail-on: none
           comment: 'false'
-      - name: Assert @v1 detects every default category
+      - name: Assert @v1 detects every default category of 1.8.0
         run: |
           cats=$(jq -r '[.summary.byCategory | to_entries[] | select(.value > 0) | .key] | sort | join(" ")' "$FIXTURES/.codeevolution/results.json")
           echo "@v1 categories: $cats"
-          test "$cats" = "$EXPECTED_CATEGORIES" || { echo "::error::@v1 categories: '$cats', expected: '$EXPECTED_CATEGORIES' - check that the v1 tag is on the latest release"; exit 1; }
+          test "$cats" = "$EXPECTED_CATEGORIES_V1" || { echo "::error::@v1 categories: '$cats', expected: '$EXPECTED_CATEGORIES_V1' - check that the v1 tag is on 1.8.0"; exit 1; }
+
+  # The publish workflow creates the v2 tag with the first 2.x release. Until
+  # then `uses: ...@v2` cannot be resolved, so published-v2 is skipped.
+  find-v2:
+    runs-on: ubuntu-latest
+    outputs:
+      exists: ${{ steps.tag.outputs.exists }}
+    steps:
+      - id: tag
+        run: |
+          refs=$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY" refs/tags/v2)
+          if test -n "$refs"; then echo "exists=true" >> "$GITHUB_OUTPUT"; else echo "exists=false" >> "$GITHUB_OUTPUT"; fi
+
+  published-v2:
+    needs: find-v2
+    if: needs.find-v2.outputs.exists == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Published @v2
+        uses: liangk/code-evolution-lab/packages/github-action@v2
+        with:
+          path: ${{ env.FIXTURES }}
+          severity: low
+          fail-on: none
+          comment: 'false'
+      - name: Assert @v2 detects every default category
+        run: |
+          cats=$(jq -r '[.summary.byCategory | to_entries[] | select(.value > 0) | .key] | sort | join(" ")' "$FIXTURES/.codeevolution/results.json")
+          echo "@v2 categories: $cats"
+          test "$cats" = "$EXPECTED_CATEGORIES" || { echo "::error::@v2 categories: '$cats', expected: '$EXPECTED_CATEGORIES' - check that the v2 tag is on the latest release"; exit 1; }

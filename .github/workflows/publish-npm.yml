@@ -90,8 +90,8 @@ jobs:
       - name: Publish code-evolution-lab
         run: npm publish --workspace=cli --access public
 
-  # Users pin the action to the major tag (`@v1`, per the README). Move it to
-  # this release once both packages are published, so `@v1` is never behind.
+  # Users pin the action to the major tag (`@v2`, per the README). Move it to
+  # this release once both packages are published, so it is never behind.
   # A tag pushed with GITHUB_TOKEN does not trigger another workflow run.
   move-major-tag:
     runs-on: ubuntu-latest
