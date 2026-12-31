@@ -78,6 +78,17 @@ made more than half of what a default scan still reported, and most of that was 
 
 ### Fixed
 
+- **`--solutions` for N+1 queries was wrong, and is rewritten.** It put a call to a `batchQuery` that does not exist
+  before the loop, left the query inside, and said that the loop used cached data. Of 1,125 findings in 51
+  applications 744 got such code, and 231 of those were not even valid syntax. Now a loop is rewritten only if the
+  batched form can be read from it: 12 of the 1,125. The others get a note (`n1-refactor`) that says what to batch, and
+  why there is no code. The solution types `batch-query-before-loop`, `prisma-include`, `sequelize-include` and
+  `memoization` are gone.
+- `--solutions` for row limits no longer guesses the library from a method name. It added `.limit(100)` to methods of a
+  project's own classes, and MikroORM's option to a TypeORM call. 181 of 1,655 suggestions are gone, a few of them right.
+- `--solutions` for blocking calls: nothing for an object of the project that has a method of Node's name, where the
+  new code would have waited forever, and nothing for `randomBytes`, which is faster than its async form. In TypeScript
+  the promise has a type.
 - `index/missing-fk-index` reads a Prisma schema that is split over several files, and no longer reports foreign
   keys on MySQL, where the database adds the index, unless `relationMode = "prisma"` is set.
 - Files with `accessor` fields (Lit) or Flow types are read. They were skipped without a

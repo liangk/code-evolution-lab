@@ -39,7 +39,7 @@ describe('every suggestion removes its own finding', () => {
     ['Prisma, returned', PRISMA + `export async function f() { return prisma.post.findMany({ orderBy: { createdAt: 'desc' } }); }`, `prisma.post.findMany({ orderBy: { createdAt: 'desc' }, take: 100 })`],
     ['Sequelize findAll', `import { Model } from 'sequelize';\nexport async function f() { const r = await Order.findAll({ where: { status: 'open' } }); use(r); }`, `Order.findAll({ where: { status: 'open' }, limit: 100 })`],
     ['TypeORM repository find', `export class S { async f() { const r = await this.userRepository.find({ where: { active: true } }); use(r); } }`, 'this.userRepository.find({ where: { active: true }, take: 100 })'],
-    ['TypeORM repository find, no arguments', `export class S { async f() { return this.userRepository.find(); } }`, 'this.userRepository.find({ take: 100 })'],
+    ['TypeORM repository find, no arguments', `import { Repository } from 'typeorm';\nexport class S { async f() { return this.userRepository.find(); } }`, 'this.userRepository.find({ take: 100 })'],
     ['Mongoose find', `import mongoose from 'mongoose';\nexport async function f() { const r = await Event.find({ type: 'click' }); use(r); }`, `Event.find({ type: 'click' }).limit(100)`],
     ['knex', `export class M { async f(id) { const r = await this.database('comments').where('doc_id', id); use(r); } }`, `this.database('comments').where('doc_id', id).limit(100)`],
     ['TypeORM query builder', `export class R { async f(id) { return this.repo.createQueryBuilder('t').where('t.projectId = :id', { id }).getMany(); } }`, `this.repo.createQueryBuilder('t').where('t.projectId = :id', { id }).take(100).getMany()`],
@@ -94,7 +94,34 @@ describe('the library decides the option name', () => {
     ['native MongoDB collection', `db.collection('events').find({ type })`, `db.collection('events').find({ type }).limit(100)`],
     ['a MongoDB collection getter (growthbook)', `getCollection(COLLECTION).find({ organization: org })`, `getCollection(COLLECTION).find({ organization: org }).limit(100)`],
   ])('%s', (_name, before, expected) => {
-    expect(addRowLimit(before, 100)!.code).toBe(expected);
+    expect(addRowLimit(before, 100, undefined, _name.includes('MikroORM') ? ['@mikro-orm/core'] : [])!.code).toBe(expected);
+  });
+});
+
+describe('nothing for a class of the project that shares a method name', () => {
+  // Found by reading the suggestions on 51 applications. All of these passed a rescan, and would have broken the query.
+  it.each<[string, string, string[]]>([
+    ["lightdash's own model class", 'this.spaceModel.find({ spaceUuids })', ['knex']],
+    ["novu's own repository options", "this.traceLogRepository.find({ where: q, orderBy: 'created_at', useFinal: true })", []],
+    ["Ghost's findAll", "models.Post.findAll({ filter: 'status:scheduled' })", []],
+    ['a service with findAll', 'this.expenseService.findAll({ where: { id } })', ['typeorm']],
+    ['a static repository class', 'DestinationCalendarRepository.find({ where: { userId } })', []],
+    ['a repository with findMany', 'this.credentialsRepository.findMany({ where: { id } })', []],
+    ['a MikroORM repository next to TypeORM', 'this.mikroOrmTaskRepository.find({ where: { id } })', ['typeorm']],
+    ['knex.raw', "knex.raw('select 1')", ['knex']],
+  ])('%s', (_name, before, imports) => {
+    expect(addRowLimit(before, 100, before.startsWith('knex') ? 'knex' : undefined, imports)).toBeNull();
+  });
+
+  it('reads the import from the file', async () => {
+    const [issue] = scan(`import { Model } from 'mongoose';\nexport class S { async f(id) { const r = await this.spaceModel.find({ status: id }); use(r); } }`);
+    expect(issue.ormImports).toEqual(['mongoose']);
+    expect((await generateSolutionsFor(issue))[0].code).toBe('this.spaceModel.find({ status: id }).limit(100)');
+  });
+
+  it("takes TypeORM's option for an EntityManager named em", () => {
+    expect(addRowLimit('em.find(Role, { where: { id } })', 100, undefined, ['@n8n/typeorm'])!.code).toBe('em.find(Role, { where: { id }, take: 100 })');
+    expect(addRowLimit('em.find(Role, { where: { id } })', 100)).toBeNull();
   });
 });
 

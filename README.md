@@ -49,7 +49,7 @@ Rule severities and detection criteria are calibrated against real code rather t
 npx code-evolution-lab analyze .
 
 # Scope it to one service, and ask for suggested rewrites
-npx code-evolution-lab analyze src/server --category n1 --solutions
+npx code-evolution-lab analyze src/server --category index --solutions
 
 # Capture a baseline snapshot before refactoring
 npx code-evolution-lab scan

@@ -1,11 +1,8 @@
 /**
  * Tests for solution generation.
  *
- * The rejection cases matter most. Two things reached published scan results
- * before this was ported: a pattern-analysis fallback that emitted a
- * "solution" made entirely of comments, and generic transforms that prepended
- * a comment header to unchanged code and reported success. Both read as fixes
- * and neither could be applied.
+ * The rejection cases matter most. The first N+1 generator put `await batchQuery(allIds)` before the loop, left the
+ * query inside it, and called that optimized. A suggestion has to take the query out of the loop, or be a note.
  */
 
 import { N1SolutionGenerator } from '../solutions/n1-generator';
@@ -34,99 +31,80 @@ const SEQUELIZE_LOOP = `for (const mention of mentions) {
   await send(recipient);
 }`;
 
-describe('N1SolutionGenerator', () => {
-  it('produces a batch-query scaffold that keeps the original names', async () => {
-    const solutions = await new N1SolutionGenerator().generateSolutions(issue(SEQUELIZE_LOOP), {});
-    const batch = solutions.find(s => s.type === 'batch-query-before-loop');
+/** An issue as the rule writes it, with the queries in the description. */
+function n1(codeBefore: string, ...queries: string[]): DiagnosticIssue {
+  return issue(codeBefore, { description: `Found ${queries.length} database ${queries.length === 1 ? 'query' : 'queries'} (${queries.map(q => `${q}()`).join(', ')}) inside a for-of loop.` });
+}
+const solve = async (code: string, ...queries: string[]) => (await new N1SolutionGenerator().generateSolutions(n1(code, ...queries), {}))[0];
 
-    expect(batch).toBeDefined();
-    // The reader's own loop variable and collection, not a generic template.
-    expect(batch!.code).toContain('mentions.map(mention =>');
-    expect(batch!.code).toContain('const dataMap = new Map(');
-    // The placeholder is deliberate — this is a scaffold, not a patch.
-    expect(batch!.code).toContain('Replace with actual batch query');
+describe('N1SolutionGenerator: loops it rewrites', () => {
+  it('reads the rows once and looks them up in the loop', async () => {
+    const s = await solve(SEQUELIZE_LOOP, 'Sequelize.findByPk');
+    expect([s.type, s.riskLevel]).toEqual(['n1-batch', 'medium']);
+    expect(s.code).toBe(`const userById = new Map((await User.findAll({ where: { id: Array.from(mentions, (mention) => mention.modelId) } })).map(row => [String(row.id), row]));
+for (const mention of mentions) {
+  const recipient = userById.get(String(mention.modelId)) ?? null;
+  await send(recipient);
+}`);
+    expect(s.explanation).toMatch(/primary key of User is called id/);
   });
 
-  it('ranks solutions by fitness, highest first', async () => {
-    const solutions = await new N1SolutionGenerator().generateSolutions(issue(SEQUELIZE_LOOP), {});
-    const scores = solutions.map(s => s.fitnessScore);
-    expect(scores).toEqual([...scores].sort((a, b) => b - a));
-  });
-
-  it('returns nothing when there is no code to transform', async () => {
-    expect(await new N1SolutionGenerator().generateSolutions(issue(''), {})).toEqual([]);
-  });
-
-  it('returns nothing rather than commentary when no strategy applies', async () => {
-    // A loop with no async call and no recognised ORM: every strategy bails.
-    const solutions = await new N1SolutionGenerator().generateSolutions(
-      issue(`for (const x of xs) { total += x.value; }`),
-      {},
-    );
-    expect(solutions).toEqual([]);
-  });
-
-  it('never emits a solution that is only comments', async () => {
-    const solutions = await new N1SolutionGenerator().generateSolutions(issue(SEQUELIZE_LOOP), {});
-    for (const solution of solutions) {
-      const withoutComments = solution.code
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/\/\/.*/g, '')
-        .trim();
-      expect(withoutComments.length).toBeGreaterThan(0);
-    }
+  it.each([
+    ['adds the key to the selected columns', `for (const { userId } of posts) {
+  const u = await prisma.user.findUnique({ where: { id: userId, deleted: false }, select: { name: true } });
+  out(u);
+}`, 'Prisma.findUnique', `const userById = new Map((await prisma.user.findMany({ where: { id: { in: Array.from(posts, ({ userId }) => userId) }, deleted: false }, select: { id: true, name: true } })).map(row => [row.id, row]));
+for (const { userId } of posts) {
+  const u = userById.get(userId) ?? null;
+  out(u);
+}`],
+    ['leaves out the keys that the loop skips', `for (const p of posts) {
+  if (!p.editor) continue;
+  out((await Editor.findById(p.editor)).name);
+}`, 'Mongoose.findById', `const editorById = new Map((await Editor.find({ _id: { $in: Array.from(posts, (p) => p.editor).filter(key => key != null) } })).map(row => [String(row._id), row]));
+for (const p of posts) {
+  if (!p.editor) continue;
+  out((editorById.get(String(p.editor)) ?? null).name);
+}`],
+    ['create', 'for (const o of options) {\n  await prisma.link.create({ data: { memberId: member.id, optionId: o.id } });\n}', 'Prisma.create',
+      'await prisma.link.createMany({ data: Array.from(options, (o) => ({ memberId: member.id, optionId: o.id })) });'],
+    ['delete', 'for (const ch of gone) await prisma.channel.delete({ where: { id: ch.id } });', 'Prisma.delete',
+      'await prisma.channel.deleteMany({ where: { id: { in: Array.from(gone, (ch) => ch.id) } } });'],
+    ['update to the same values', 'for (const id of ids) { await tx.job.update({ where: { id }, data: { state: "done" } }); }', 'Prisma.update',
+      'await tx.job.updateMany({ where: { id: { in: Array.from(ids, (id) => id) } }, data: { state: "done" } });'],
+  ])('%s', async (_name, before, query, after) => {
+    expect((await solve(before, query)).code).toBe(after);
   });
 });
 
-describe('strategies that cannot apply say nothing', () => {
-  // Scanning outline gave 25 of 27 findings a `sequelize-include` solution
-  // built around a fictional `Model.findAll({ include: [] })`, with the
-  // reader's own code pasted into a comment block below it. Both include
-  // strategies had no failure path: no models found meant falling back to the
-  // literal string 'Model' and still reporting success.
-
-  const NO_FINDALL = `for (const eg of externalGroups) {
-  const [externalGroup, created] = await ExternalGroup.findOrCreate({ where: { externalId: eg.id } });
-  await externalGroup.update({ lastSyncedAt: now });
-}`;
-
-  it('does not offer sequelize-include when the code has no findAll', async () => {
-    const solutions = await new N1SolutionGenerator().generateSolutions(issue(NO_FINDALL), {});
-    expect(solutions.map(s => s.type)).not.toContain('sequelize-include');
+describe('N1SolutionGenerator: loops it leaves to the reader', () => {
+  it.each([
+    ['an index loop, for which the first version wrote `.map( => .id)`', 'for (let i = 0; i < xs.length; i++) { out(await User.findByPk(xs[i].id)); }', 'Sequelize.findByPk', /only for\.\.\.of loops/],
+    ['a key that the loop computes', 'for (const x of xs) { const id = key(x); out(await User.findByPk(id)); }', 'Sequelize.findByPk', /more than the key of the item/],
+    ['a write to the same model', 'for (const x of xs) { const u = await prisma.user.findUnique({ where: { id: x.id } }); await prisma.user.count(); out(u); }', 'Prisma.findUnique', /out of date/],
+    ['an error that is caught for one item', 'for (const x of xs) { try { const u = await prisma.user.findUnique({ where: { id: x.id } }); out(u); } catch {} }', 'Prisma.findUnique', /caught for one item/],
+    ['findFirst on a column that can repeat', "for (const x of xs) { const u = await prisma.user.findFirst({ where: { name: x.name } }); out(u); }", 'Prisma.findFirst', /one of several rows/],
+    ['related rows in a create', 'for (const x of xs) { await prisma.user.create({ data: { name: x.name, posts: { create: x.posts } } }); }', 'Prisma.create', /related rows/],
+    ['each row its own values', 'for (const x of xs) { await prisma.user.update({ where: { id: x.id }, data: { rank: x.rank } }); }', 'Prisma.update', /its own values/],
+    ['a callback', 'xs.map(async x => { out(await User.findByPk(x.id)); })', 'Sequelize.findByPk', /callback inside a larger expression/],
+    ['a list that is computed in the header', 'for (const x of load()) { out(await User.findByPk(x.id)); }', 'Sequelize.findByPk', /computed in the loop header/],
+    ["a project's own method", 'for (const x of xs) { out(await this.userRepository.get(x.id)); }', 'Repository.get', /no batched form/],
+  ])('%s', async (_name, before, query, reason) => {
+    const s = await solve(before, query);
+    expect([s.type, s.code, s.riskLevel]).toEqual(['n1-refactor', '', 'high']);
+    expect(s.explanation).toMatch(/^Refactor, not a drop-in fix: the loop runs \w+\(\) once for each item\./);
+    expect(s.explanation).toMatch(reason);
   });
 
-  it('does not offer sequelize-include for a single model', async () => {
-    const single = `for (const id of ids) {
-  const rows = await Document.findAll({ where: { id } });
-  use(rows);
-}`;
-    const solutions = await new N1SolutionGenerator().generateSolutions(issue(single), {});
-    expect(solutions.map(s => s.type)).not.toContain('sequelize-include');
+  it('names a step for each kind of query', async () => {
+    const s = await solve('for (const x of xs) { await a.findOne(x); await b.insert(x); }', 'Mongoose.findOne', 'Knex.insert');
+    expect(s.explanation).toMatch(/findOne\(\): collect the keys.*\$in: keys/);
+    expect(s.explanation).toMatch(/insert\(\): collect the rows/);
   });
 
-  it('does offer sequelize-include when two models are eager-loadable', async () => {
-    const two = `for (const id of ids) {
-  const docs = await Document.findAll({ where: { id } });
-  const attachments = await Attachment.findAll({ where: { documentId: id } });
-}`;
-    const solutions = await new N1SolutionGenerator().generateSolutions(issue(two), {});
-    const include = solutions.find(s => s.type === 'sequelize-include');
-    expect(include).toBeDefined();
-    // Real model names, never the placeholder.
-    expect(include!.code).toContain('await Document.findAll(');
-    expect(include!.code).toContain('model: Attachment');
-  });
-
-  it('never emits a placeholder model name or an empty include', async () => {
-    const cases = [NO_FINDALL, SEQUELIZE_LOOP, `for (const x of xs) { await prisma.user.update({ where: { id: x.id } }); }`];
-    for (const code of cases) {
-      const solutions = await new N1SolutionGenerator().generateSolutions(issue(code), {});
-      for (const solution of solutions) {
-        expect(solution.code).not.toContain('await Model.findAll(');
-        expect(solution.code).not.toContain('// Add models here');
-        expect(solution.code).not.toContain('// Add relations here');
-      }
-    }
+  it('returns nothing when there is no code or no query', async () => {
+    expect(await solve('', 'Prisma.create')).toBeUndefined();
+    expect(await new N1SolutionGenerator().generateSolutions(issue(SEQUELIZE_LOOP), {})).toEqual([]);
   });
 });
 

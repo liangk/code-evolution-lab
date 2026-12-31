@@ -19,7 +19,9 @@
  *
  * Nothing is produced when the library cannot be told from the code: a
  * guessed option name that the library ignores would look like a fix and
- * change nothing.
+ * change nothing. So `find`, `findAll` and `findMany` need more than their name: a
+ * project's own repository or service often has them too. The import of the
+ * library, its handle, or options that only it has must say which one it is.
  *
  * What is deliberately left out:
  *
@@ -48,6 +50,9 @@ const ROW_LIMIT_RULES = new Set([
 const TYPEORM_OPTION_KEYS = new Set([
   'where', 'relations', 'order', 'select', 'skip', 'cache', 'withDeleted', 'lock', 'loadRelationIds', 'loadEagerRelations', 'relationLoadStrategy',
 ]);
+const PRISMA_OPTION_KEYS = new Set(['where', 'include', 'select', 'orderBy', 'distinct', 'omit']);
+const SEQUELIZE_OPTION_KEYS = new Set(['where', 'include', 'attributes', 'order', 'raw', 'paranoid']);
+const NOT_A_SELECT = new Set(['raw', 'destroy', 'insert', 'update', 'del', 'delete']);
 const BUILDER_TERMINALS = new Set(['getMany', 'getRawMany', 'getManyAndCount', 'getRawAndEntities']);
 
 export interface LimitEdit {
@@ -65,7 +70,7 @@ export class PayloadSolutionGenerator extends BaseSolutionGenerator {
     const before = issue.codeBefore ?? '';
     if (!before.trim()) return [];
 
-    const edit = addRowLimit(before, DEFAULT_ROW_LIMIT, builderKindOf(issue.title));
+    const edit = addRowLimit(before, DEFAULT_ROW_LIMIT, builderKindOf(issue.title), issue.ormImports);
     if (!edit) return [];
 
     const endpoint = issue.rule === 'payload/api-response' || issue.rule === 'payload/unbounded-graphql';
@@ -102,7 +107,7 @@ export function builderKindOf(title: string): BuilderKind | undefined {
  * The query with a row limit added, or null when its library cannot be told
  * from the code or the shape is not one this can rewrite.
  */
-export function addRowLimit(code: string, limit: number, builder?: BuilderKind): LimitEdit | null {
+export function addRowLimit(code: string, limit: number, builder?: BuilderKind, imports: string[] = []): LimitEdit | null {
   let expr: any;
   try {
     // errorRecovery: `this.#client.x.findMany()` is a private name, which only
@@ -142,40 +147,62 @@ export function addRowLimit(code: string, limit: number, builder?: BuilderKind):
     return { code: append(`.limit(${limit})`), library: 'Kysely, .limit()' };
   }
   // A knex chain the rule identified, including one continued from a variable.
-  if (builder === 'knex') return { code: append(`.limit(${limit})`), library: 'knex, .limit()' };
+  // Drizzle's select().from() reads the same and takes the same .limit().
+  const chainLibrary = uses(imports, /drizzle/) ? 'Drizzle, .limit()' : 'knex, .limit()';
+  // `knex.raw(sql)` has no .limit(), and neither has what comes after the query was sent.
+  if (chain.some(m => NOT_A_SELECT.has(m)) && !chain.includes('from')) return null;
+  if (builder === 'knex') return { code: append(`.limit(${limit})`), library: chainLibrary };
 
   const recv = expr.callee.object;
   const recvName = receiverName(recv);
   const args: any[] = expr.arguments ?? [];
+  const options: string[] = args[0]?.type === 'ObjectExpression' ? args[0].properties.map((p: any) => keyOf(p) ?? '') : [];
+  // `this.userRepository`, `UserService`: a class of the project, whose methods take what it likes.
+  const ownClass = !!recvName && /(repository|repo|service|dao)$/i.test(recvName);
+  const recvText = code.slice(recv.start, recv.end);
 
   switch (method) {
     case 'findMany': {
       // db.query.users.findMany(): Drizzle's relational API takes `limit`.
       const drizzle = memberPath(recv).includes('query');
+      if (!drizzle) {
+        // prisma.user.findMany(), tx.user.findMany(), or another name with options that Prisma has.
+        const handle = /prisma|prismock|\b(tx|trx|db|client|database)\b/i.test(recvText);
+        if (recv.type !== 'MemberExpression' || ownClass || args.length > 1) return null;
+        if (!handle && !options.some(k => PRISMA_OPTION_KEYS.has(k))) return null;
+      }
       return withOption(code, expr, 0, drizzle ? 'limit' : 'take', limit, drizzle ? 'Drizzle, limit' : 'Prisma, take');
     }
     case 'findAll':
     case 'findAndCountAll':
+      if (ownClass || args.length > 1) return null;
+      if (!uses(imports, /sequelize/) && !(/^[A-Z]/.test(recvName ?? '') && options.some(k => SEQUELIZE_OPTION_KEYS.has(k)))) return null;
       return withOption(code, expr, 0, 'limit', limit, 'Sequelize, limit');
     case 'find':
     case 'findAndCount': {
-      // MikroORM: em.find(Entity, where, options)
-      if (recvName && /^(em|entityManager|orm)$/i.test(recvName) && args.length >= 1 && isEntityRef(args[0])) {
+      const typeorm = uses(imports, /typeorm/);
+      const mikro = uses(imports, /mikro-orm/);
+      // MikroORM: em.find(Entity, where, options). TypeORM's EntityManager is often called `em` too.
+      if (mikro && !typeorm && recvName && /^(em|entityManager|orm)$/i.test(recvName) && args.length >= 1 && isEntityRef(args[0])) {
         return withOption(code, expr, 2, 'limit', limit, 'MikroORM, limit', args.length < 2);
       }
       // TypeORM EntityManager: manager.find(Entity, options)
-      if (args.length >= 1 && isEntityRef(args[0]) && recvName && /(manager|^trx|^tx|transaction)$/i.test(recvName)) {
+      if (args.length >= 1 && isEntityRef(args[0]) && recvName && !/mikro/i.test(recvText)
+        && (typeorm || (!mikro && !/^(em|orm)$/i.test(recvName))) && /(manager|^trx|^tx|transaction|^em)$/i.test(recvName)) {
         return withOption(code, expr, 1, 'take', limit, 'TypeORM, take');
       }
       // TypeORM repository: repo.find(options)
-      const typeormOptions = args[0]?.type === 'ObjectExpression'
-        && args[0].properties.some((p: any) => TYPEORM_OPTION_KEYS.has(keyOf(p) ?? ''));
-      if ((recvName && /(repository|repo)$/i.test(recvName) && (args.length === 0 || typeormOptions)) || typeormOptions) {
+      // Without the import, a repository counts when all its options are TypeORM's: many projects have a
+      // repository class of their own that takes `where` next to other names.
+      const typeormOptions = options.some(k => TYPEORM_OPTION_KEYS.has(k));
+      const repository = recvName ? /(repository|repo)$/i.test(recvName) && !/^[A-Z]/.test(recvName) : chain.includes('getRepository');
+      const onlyTypeorm = typeormOptions && options.every(k => TYPEORM_OPTION_KEYS.has(k));
+      if (args.length <= 1 && !/mikro/i.test(recvText) && (typeorm ? typeormOptions || (repository && args.length === 0) : repository && onlyTypeorm)) {
         return withOption(code, expr, 0, 'take', limit, 'TypeORM, take');
       }
       if (method === 'findAndCount') return null;
       // Mongoose model or a native MongoDB collection: a cursor, limited by chaining.
-      if (isMongoReceiver(recv)) return { code: append(`.limit(${limit})`), library: 'MongoDB, .limit()' };
+      if (!typeorm && !ownClass && !typeormOptions && isMongoReceiver(recv, uses(imports, /mongoose|mongodb|typegoose/))) return { code: append(`.limit(${limit})`), library: 'MongoDB, .limit()' };
       return null;
     }
     default:
@@ -183,9 +210,11 @@ export function addRowLimit(code: string, limit: number, builder?: BuilderKind):
   }
 
   // A knex chain: knex('t').where(...), this.database(T).select(...).
-  if (isKnexChain(expr)) return { code: append(`.limit(${limit})`), library: 'knex, .limit()' };
+  if (isKnexChain(expr)) return { code: append(`.limit(${limit})`), library: chainLibrary };
   return null;
 }
+
+const uses = (imports: string[], library: RegExp): boolean => imports.some(name => library.test(name));
 
 /** Add `key: limit` to the options object at argument `index`, creating it if absent. */
 function withOption(code: string, call: any, index: number, key: string, limit: number, library: string, padWhere = false): LimitEdit | null {
@@ -273,11 +302,14 @@ const isEntityRef = (n: any): boolean =>
   || (n?.type === 'MemberExpression' && n.property?.type === 'Identifier' && /^[A-Z]/.test(n.property.name))
   || n?.type === 'StringLiteral';
 
-/** `Model.find`, `this.userModel.find`, `db.collection('x').find`, `collections.Orders.find`. */
-function isMongoReceiver(recv: any): boolean {
+/**
+ * `Model.find`, `db.collection('x').find`, `collections.Orders.find`, and `this.userModel.find` where the file imports
+ * mongoose: elsewhere that is often a class of the project, whose `find()` returns a promise and has no `.limit()`.
+ */
+function isMongoReceiver(recv: any, imported: boolean): boolean {
   if (recv?.type === 'Identifier') return /^[A-Z]/.test(recv.name);
   if (recv?.type === 'MemberExpression' && recv.property?.type === 'Identifier') {
-    return /^[A-Z]/.test(recv.property.name) || /Model$/.test(recv.property.name);
+    return /^[A-Z]/.test(recv.property.name) || (imported && /Model$/.test(recv.property.name));
   }
   // db.collection('x').find(), getCollection(NAME).find()
   if (recv?.type === 'CallExpression') {

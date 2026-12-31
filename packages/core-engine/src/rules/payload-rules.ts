@@ -1208,7 +1208,23 @@ function finalizePayload(issues: DiagnosticIssue[]): DiagnosticIssue[] {
   return issues;
 }
 
+/** The database libraries a file imports, for the solution generator. */
+const ORM_PACKAGE = /^(?!\.).*(mongoose|typegoose|mongodb|typeorm|mikro-orm|knex|kysely|drizzle|sequelize|prisma|bookshelf|objection)/i;
+
+function ormImportsOf(content: string): string[] {
+  const names = [...content.matchAll(/(?:\bfrom|\brequire\s*\(|\bimport\s*\(?)\s*['"]([^'"\n]+)['"]/g)].map(m => m[1]);
+  return [...new Set(names.filter(name => ORM_PACKAGE.test(name)))];
+}
+
+/** The findings of `detectRowLimits`, with what the file imports. */
 function detectPayloadIssues(filePath: string, content: string, ast: any): DiagnosticIssue[] {
+  const issues = detectRowLimits(filePath, content, ast);
+  const ormImports = issues.length > 0 ? ormImportsOf(content) : [];
+  if (ormImports.length > 0) issues.forEach(issue => { issue.ormImports = ormImports; });
+  return issues;
+}
+
+function detectRowLimits(filePath: string, content: string, ast: any): DiagnosticIssue[] {
   if (!ast) return [];
   if (NOT_SERVED_PATH.test(filePath.replace(/\\/g, '/')) || looksMinified(content)) return [];
   const issues: DiagnosticIssue[] = [];

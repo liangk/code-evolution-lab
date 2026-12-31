@@ -74,7 +74,7 @@ Scans the given directories (default: the current one), prints the findings, and
 code-evolution-lab analyze server/routes server/queues
 
 # One category, with suggested fixes
-code-evolution-lab analyze . --category n1 --solutions
+code-evolution-lab analyze . --category index --solutions
 
 # A list searched or copied once per item. About half are real
 code-evolution-lab analyze . --category loop
@@ -84,7 +84,7 @@ Tests, `node_modules` and build output are skipped. `.vue` files are not read.
 
 **Suggested fixes** exist for N+1, missing indexes, payload row limits, blocking I/O, memory leaks and ReDoS. Where no safe rewrite exists you get a note without code, or nothing. Read each one before you use it:
 
-- An N+1 suggestion is an outline, with a placeholder where your batch query goes.
+- An N+1 suggestion is usually a note: what to batch, and why there is no code to paste. Only about 1 in 100 is code.
 - A row limit is a cap, not pagination: rows past it stop coming back.
 - A regex is rewritten only if the new one no longer hangs and accepts the same strings. That is proved, except with lookarounds and backreferences, where it is tested.
 

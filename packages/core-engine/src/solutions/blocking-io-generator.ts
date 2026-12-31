@@ -25,6 +25,9 @@
  *
  * What is deliberately left out:
  *
+ * - `randomBytes` and `randomFillSync`: 32 bytes take under 2 microseconds, less than the trip to the thread pool.
+ * - A receiver that is not the Node module: the rules put no `codeBefore` for `this.crypto.scryptSync(...)`, where
+ *   `crypto` is a class of the project. Its methods take no callback, and the Promise would never settle.
  * - fd-based fs calls (`openSync`, `closeSync`, `fstatSync`, ...): the async
  *   API returns a FileHandle, not a descriptor, so every later use changes.
  * - Child processes: `execSync` returns stdout and throws on a non-zero exit,
@@ -56,8 +59,6 @@ const CALLBACK_FORMS: Record<string, { async: string; params: string; value: str
   scryptSync: { async: 'scrypt', params: 'err, key', value: 'key' },
   generateKeyPairSync: { async: 'generateKeyPair', params: 'err, publicKey, privateKey', value: '{ publicKey, privateKey }' },
   generateKeySync: { async: 'generateKey', params: 'err, key', value: 'key' },
-  randomBytes: { async: 'randomBytes', params: 'err, buf', value: 'buf' },
-  randomFillSync: { async: 'randomFill', params: 'err, buf', value: 'buf' },
   deflateSync: { async: 'deflate', params: 'err, buf', value: 'buf' },
   inflateSync: { async: 'inflate', params: 'err, buf', value: 'buf' },
   deflateRawSync: { async: 'deflateRaw', params: 'err, buf', value: 'buf' },
@@ -113,7 +114,7 @@ export class BlockingIoSolutionGenerator extends BaseSolutionGenerator {
       if (!issue.recommendation?.startsWith(REFACTOR_PREFIX)) return [];
       return [this.createSolution(issue.id || '', 1, 'blocking-io-refactor', '', 40, issue.recommendation, 'high')];
     }
-    const edit = toAsync(before, issue.rule);
+    const edit = toAsync(before, issue.rule, /\.[cm]?tsx?$/.test(issue.file));
     if (!edit) return [];
     const reasoning = [
       edit.what,
@@ -125,7 +126,7 @@ export class BlockingIoSolutionGenerator extends BaseSolutionGenerator {
 }
 
 /** The call rewritten to its async form, or null when this shape is left alone. */
-export function toAsync(code: string, rule: string): AsyncEdit | null {
+export function toAsync(code: string, rule: string, typescript = false): AsyncEdit | null {
   let call: any;
   try {
     call = parseExpression(code, { plugins: ['typescript', 'jsx'] });
@@ -163,12 +164,14 @@ export function toAsync(code: string, rule: string): AsyncEdit | null {
   if (rule === 'blocking-io/sync-crypto-operation' || rule === 'blocking-io/sync-zlib-operation') {
     const form = CALLBACK_FORMS[method];
     if (!form) return null;
-    // A bare `pbkdf2Sync(...)` has no `pbkdf2` in scope; `randomBytes` is its own async form.
-    if (!recv && form.async !== method) return null;
-    const fn = recv ? `${recv}.${form.async}` : form.async;
+    // A bare `pbkdf2Sync(...)` has no `pbkdf2` in scope.
+    if (!recv) return null;
+    const fn = `${recv}.${form.async}`;
+    // Without a type, TypeScript makes the result `unknown`.
+    const type = !typescript ? '' : method === 'generateKeyPairSync' ? '<any>' : method === 'generateKeySync' ? "<import('crypto').KeyObject>" : '<Buffer>';
     const params = form.params;
     return {
-      code: `(await new Promise((resolve, reject) => ${fn}(${[...args, `(${params}) => (err ? reject(err) : resolve(${form.value}))`].join(', ')})))`,
+      code: `(await new Promise${type}((resolve, reject) => ${fn}(${[...args, `(${params}) => (err ? reject(err) : resolve(${form.value}))`].join(', ')})))`,
       what: `Call ${fn} with a callback and await it. It does the same work off the event loop, on libuv's thread pool.`,
     };
   }

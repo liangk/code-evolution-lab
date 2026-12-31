@@ -38,7 +38,7 @@ async function applyAll(code: string) {
 
 describe('blocking-io solutions (Stage 2, item 4)', () => {
   it('rewrites fs calls in an async function to fs.promises', async () => {
-    expect(await applyAll(`async function h(p) { const s = fs.readFileSync(p, 'utf8').trim(); if (fs.existsSync(p)) fs.unlinkSync(p); return s; }`)).toEqual([
+    expect(await applyAll(`import fs from 'fs'; async function h(p) { const s = fs.readFileSync(p, 'utf8').trim(); if (fs.existsSync(p)) fs.unlinkSync(p); return s; }`)).toEqual([
       "(await fs.promises.readFile(p, 'utf8'))",
       '(await fs.promises.access(p).then(() => true, () => false))',
       '(await fs.promises.unlink(p))',
@@ -46,17 +46,31 @@ describe('blocking-io solutions (Stage 2, item 4)', () => {
   });
 
   it('wraps callback APIs in a promise', async () => {
-    expect(await applyAll(`const f = async (pw, salt) => [crypto.scryptSync(pw, salt, 64), randomBytes(16), zlib.gzipSync(buf)];`)).toEqual([
+    expect(await applyAll(`import * as crypto from 'node:crypto'; const zlib = require('zlib'); const f = async (pw, salt) => [crypto.scryptSync(pw, salt, 64), randomBytes(16), zlib.gzipSync(buf)];`)).toEqual([
       '(await new Promise((resolve, reject) => crypto.scrypt(pw, salt, 64, (err, key) => (err ? reject(err) : resolve(key)))))',
-      '(await new Promise((resolve, reject) => randomBytes(16, (err, buf) => (err ? reject(err) : resolve(buf)))))',
+      // Faster than the trip to the thread pool.
+      'none:Blocking crypto operation: randomBytes',
       '(await new Promise((resolve, reject) => zlib.gzip(buf, (err, buf) => (err ? reject(err) : resolve(buf)))))',
     ]);
   });
 
   it('keeps a parenthesised receiver parenthesised', () => {
-    expect(toAsync("(require('crypto') as typeof import('crypto'))\n  .randomBytes(16)", 'blocking-io/sync-crypto-operation')?.code).toBe(
-      "(await new Promise((resolve, reject) => (require('crypto') as typeof import('crypto')).randomBytes(16, (err, buf) => (err ? reject(err) : resolve(buf)))))",
+    expect(toAsync("(require('crypto') as typeof import('crypto'))\n  .scryptSync(p, s, 64)", 'blocking-io/sync-crypto-operation')?.code).toBe(
+      "(await new Promise((resolve, reject) => (require('crypto') as typeof import('crypto')).scrypt(p, s, 64, (err, key) => (err ? reject(err) : resolve(key)))))",
     );
+  });
+
+  it('gives the promise a type in TypeScript, where the result would be unknown', () => {
+    expect(toAsync('zlib.gzipSync(b)', 'blocking-io/sync-zlib-operation', true)?.code).toBe(
+      '(await new Promise<Buffer>((resolve, reject) => zlib.gzip(b, (err, buf) => (err ? reject(err) : resolve(buf)))))',
+    );
+  });
+
+  it("offers nothing for a class of the project that has a method of Node's name", async () => {
+    // AFFiNE's this.crypto takes no callback: the promise of the first version never settled.
+    expect(await applyAll(`import { crypto } from './crypto'; class A { async f(p) { this.storage.existsSync(p); crypto.scryptSync(p, 's', 64); return this.crypto.scryptSync(p, 's', 64); } }`)).toEqual([
+      'none:Blocking file operation: existsSync', 'none:Blocking crypto operation: scryptSync', 'none:Blocking crypto operation: scryptSync',
+    ]);
   });
 
   it('labels a refactor where no drop-in fix fits, naming the function and its callers', () => {
@@ -92,7 +106,7 @@ describe('blocking-io solutions (Stage 2, item 4)', () => {
   });
 
   it('offers nothing where await is not legal or the rewrite is not a drop-in', async () => {
-    expect(await applyAll(`function sync(p) { return fs.readFileSync(p); }\nasync function a(p) { const fd = fs.openSync(p, 'r'); execSync('ls'); readFileSync(p); pbkdf2Sync('a', 'b', 1, 8, 'sha256'); }`)).toEqual([
+    expect(await applyAll(`import fs from 'fs'; function sync(p) { return fs.readFileSync(p); }\nasync function a(p) { const fd = fs.openSync(p, 'r'); execSync('ls'); readFileSync(p); pbkdf2Sync('a', 'b', 1, 8, 'sha256'); }`)).toEqual([
       'none:Blocking file operation: readFileSync',
       'none:Blocking file operation: openSync',
       'none:Blocking child process: execSync',

@@ -54,6 +54,12 @@ export interface DiagnosticIssue {
    */
   codeBefore?: string;
   /**
+   * The database libraries that the file imports (`mongoose`, `typeorm`), set by the payload rules. `find()` and
+   * `findAll()` are methods of several libraries, and of a project's own classes, so the call alone does not say
+   * which option limits the rows.
+   */
+  ormImports?: string[];
+  /**
    * `codeBefore` rewritten, where the rule that found the problem also knows the
    * fix (the memory rules). Checked before it is set: pasted over `codeBefore`, the
    * file parses and the finding is gone.

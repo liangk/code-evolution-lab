@@ -99,11 +99,11 @@ This adds a `solutions` array to each finding that has one.
 |---|---|
 | `index`, `payload` (row limits), `blocking-io`, `memory` | Code to put in place of `codeBefore`, tested by applying it and scanning again: the finding is gone |
 | `redos` | A regex that no longer hangs on short input and accepts the same strings. Proved, except with lookarounds and backreferences, where it is tested |
-| `n1` | An outline with your names in it, and a placeholder where the batch query goes |
+| `n1` | For a few plain loops (12 of 1,125 findings in 51 applications), the loop with its queries batched. For the rest, a note that says what to batch and why there is no code |
 | `resource` | A note on what to check, without code |
 | `loop`, `bundle`, `dom`, `caching` | Nothing beyond `recommendation` |
 
-Where no safe rewrite exists, `blocking-io`, `memory` and `redos` return a note without code, and the others return nothing. A finding that goes away is not proof that the code behaves the same. A row limit, for one, cuts off the rows after it.
+Where no safe rewrite exists, `n1`, `blocking-io`, `memory` and `redos` return a note without code, and the others return nothing. A finding that goes away is not proof that the code behaves the same. A row limit, for one, cuts off the rows after it.
 
 ## Prisma schemas
 

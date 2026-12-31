@@ -25,7 +25,7 @@ Arguments:
 Examples:
   $ code-evolution-lab analyze
   $ code-evolution-lab analyze src/server --severity high
-  $ code-evolution-lab analyze src/server --category n1 --solutions
+  $ code-evolution-lab analyze src/server --category index --solutions
   $ code-evolution-lab analyze --category resource   # experimental rules, off by default
   $ code-evolution-lab analyze --experimental        # everything, the noisiest rules too
   $ code-evolution-lab analyze server/routes server/commands server/queues

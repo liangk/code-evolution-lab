@@ -141,6 +141,32 @@ function looksMinified(content: string): boolean {
   return false;
 }
 
+/** The modules whose sync calls have a known async form. */
+const NODE_MODULE = /(?:^|:)(?:fs|crypto|zlib)$|^(?:fs-extra|graceful-fs|memfs|original-fs)$/;
+
+/**
+ * True when `fs.existsSync(...)` is called on Node's module, and not on an object of the project that has a method
+ * of the same name (`this.storage.existsSync`, `cryptoService.scryptSync`): that one has no `.promises`, and
+ * takes no callback. A bare `existsSync(...)` counts.
+ */
+function isNodeModuleCall(node: any, content: string): boolean {
+  let receiver = node.callee?.type === 'MemberExpression' ? node.callee.object : null;
+  if (!receiver) return true;
+  while (receiver.type?.startsWith('TS') && receiver.expression) receiver = receiver.expression;
+  if (receiver.type === 'AwaitExpression') receiver = receiver.argument;
+  if (receiver.type === 'CallExpression') {
+    const source = receiver.arguments?.[0];
+    return (receiver.callee?.name === 'require' || receiver.callee?.type === 'Import')
+      && source?.type === 'StringLiteral' && NODE_MODULE.test(source.value);
+  }
+  if (receiver.type !== 'Identifier') return false;
+  const name = receiver.name.replace(/\$/g, '\\$');
+  const imported = new RegExp(
+    `\\bimport\\s[^'";]*(?<![\\w$])${name}(?![\\w$])[^'";]*\\bfrom\\s*['"]([^'"]+)['"]`
+    + `|(?<![\\w$])${name}\\s*=[^;\\n]*\\b(?:require|import)\\s*\\(\\s*['"]([^'"]+)['"]`, 'g');
+  return [...content.matchAll(imported)].some(m => NODE_MODULE.test(m[1] ?? m[2]));
+}
+
 /**
  * The call's source, when an async rewrite can go in its place: its
  * innermost function is async, so `await` is legal there. The solution
@@ -275,6 +301,7 @@ function detectBlockingIoIssues(filePath: string, content: string, ast: any): Di
         const noteRefactor = () => {
           const issue = issues[issues.length - 1];
           if (issue.codeBefore) return;
+          if (issue.rule !== 'blocking-io/sync-isolate-execution' && !isNodeModuleCall(node, content)) return;
           const asyncForm = asyncFormOf(methodName, issue.rule);
           if (!asyncForm) return;
           const fnPath = path.getFunctionParent?.();
@@ -310,7 +337,7 @@ function detectBlockingIoIssues(filePath: string, content: string, ast: any): Di
             title: `Blocking file operation: ${methodName}`,
             description: `Synchronous file operation '${methodName}' blocks the event loop.${inLoop ? ' It runs once per iteration here.' : ''}${context}`,
             snippet: snippetAt(content, loc.line),
-            codeBefore: awaitableSource(path, content),
+            codeBefore: isNodeModuleCall(node, content) ? awaitableSource(path, content) : undefined,
             recommendation: `Use ${methodName.replace('Sync', '')} with async/await instead.`,
             studyReference: 'Study 02',
             empiricalSpeedup: '5\u201315\u00d7 slower',
@@ -338,12 +365,14 @@ function detectBlockingIoIssues(filePath: string, content: string, ast: any): Di
               ? `Synchronous key derivation '${methodName}' is deliberately CPU-intensive and blocks the event loop for its entire duration.`
               : `'${methodName}' is synchronous, though it is fast at typical sizes.`,
             snippet: snippetAt(content, loc.line),
-            codeBefore: awaitableSource(path, content),
-            recommendation: 'Use the async version with util.promisify or a native async equivalent.',
+            codeBefore: expensive && isNodeModuleCall(node, content) ? awaitableSource(path, content) : undefined,
+            recommendation: expensive
+              ? 'Use the async version with util.promisify or a native async equivalent.'
+              : 'Leave it as it is, unless it asks for megabytes: 32 bytes take under 2 microseconds, and the callback form costs more than that.',
             studyReference: 'Study 02',
             confidence: expensive ? 0.75 : 0.4,
           });
-          noteRefactor();
+          if (expensive) noteRefactor();
           if (!inHandler && expensive) later('high');
           return;
         }
@@ -357,7 +386,7 @@ function detectBlockingIoIssues(filePath: string, content: string, ast: any): Di
             title: `Blocking compression: ${methodName}`,
             description: `Synchronous zlib call '${methodName}' compresses or decompresses on the event loop; for a large buffer it blocks as long as a file read.`,
             snippet: snippetAt(content, loc.line),
-            codeBefore: awaitableSource(path, content),
+            codeBefore: isNodeModuleCall(node, content) ? awaitableSource(path, content) : undefined,
             recommendation: `Use ${methodName.replace(/Sync$/, '')} with util.promisify, or a stream, instead.`,
             studyReference: 'Study 02',
             confidence: inHandler ? 0.8 : 0.4,
@@ -379,7 +408,7 @@ function detectBlockingIoIssues(filePath: string, content: string, ast: any): Di
             title: `Blocking child process: ${methodName}`,
             description: `Synchronous child process call '${methodName}' blocks until the process exits.${serverFile ? '' : ' This file shows no sign of being part of a server; in a build or CLI script this is usually intentional.'}`,
             snippet: snippetAt(content, loc.line),
-            codeBefore: awaitableSource(path, content),
+            codeBefore: isNodeModuleCall(node, content) ? awaitableSource(path, content) : undefined,
             recommendation: 'Use exec/execFile/spawn with callbacks or util.promisify instead.',
             studyReference: 'Study 02',
             confidence: inHandler ? 0.85 : 0.4,
@@ -416,7 +445,7 @@ function detectBlockingIoIssues(filePath: string, content: string, ast: any): Di
             title: `Blocking database operation: ${methodName}`,
             description: 'Synchronous database calls block the event loop and prevent handling other requests.',
             snippet: snippetAt(content, loc.line),
-            codeBefore: awaitableSource(path, content),
+            codeBefore: isNodeModuleCall(node, content) ? awaitableSource(path, content) : undefined,
             recommendation: 'Use the async database method with await.',
             studyReference: 'Study 02',
             confidence: 0.75,
