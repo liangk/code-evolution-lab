@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { RuleRegistry, analyzeDirectory } from '../engine';
@@ -12,7 +12,7 @@ function scan(files: Record<string, string>) {
   }
   const registry = new RuleRegistry();
   registry.registerAll(blockingIoRules);
-  const report = analyzeDirectory({ targetPath: root }, registry);
+  const report = analyzeDirectory({ targetPath: root, includeExperimental: true }, registry);
   return report.issues.map(i => `${i.file.replace(/\\/g, '/')}:${i.line}:${i.severity}`).sort();
 }
 
@@ -33,7 +33,7 @@ describe('blocking-io reachability (Stage 2, item 1)', () => {
     const issues = scan({
       'models/User.js': [
         "const crypto = require('crypto');",
-        'userSchema.statics.generateToken = function generateToken() { return crypto.randomBytes(32).toString("hex"); };',
+        'userSchema.statics.generateToken = function generateToken() { return crypto.scryptSync(this.pw, this.salt, 32); };',
         'module.exports = mongoose.model("User", userSchema);',
       ].join('\n'),
       'controllers/user.js': [
@@ -41,7 +41,7 @@ describe('blocking-io reachability (Stage 2, item 1)', () => {
         'exports.postForgot = async (req, res) => { const token = await User.generateToken(); res.send(token); };',
       ].join('\n'),
     });
-    expect(issues).toEqual(['models/User.js:2:medium']);
+    expect(issues).toEqual(['models/User.js:2:high']);
   });
 
   it('follows an instance of an imported constructor', () => {
@@ -111,5 +111,23 @@ describe('blocking-io reachability (Stage 2, item 1)', () => {
       'src/app/api/config/route.ts:2:high',
       'src/pages/api/hash.js:2:high',
     ]);
+  });
+});
+
+describe('what a default scan reports (Stage 4)', () => {
+  const run = (options: object) => {
+    const root = mkdtempSync(join(tmpdir(), 'bio-default-'));
+    writeFileSync(join(root, 'a.js'), "const x = fs.readFileSync('config.json');\napp.get('/', (req, res) => { res.send(fs.readFileSync('page.html')); });\nfunction alone() { return fs.readFileSync('b'); }\napp.post('/', (req, res) => { res.send(crypto.randomBytes(16)); });\n");
+    const registry = new RuleRegistry();
+    registry.registerAll(blockingIoRules);
+    const { issues } = analyzeDirectory({ targetPath: root, ...options }, registry);
+    rmSync(root, { recursive: true });
+    return issues.map((i) => i.line).sort();
+  };
+  it('leaves out calls that no handler leads to, and randomBytes', () => expect(run({})).toEqual([2]));
+  it('has them when the category is named, or the rule, or everything', () => {
+    expect(run({ categories: ['blocking-io'] })).toEqual([1, 2, 3, 4]);
+    expect(run({ rules: ['blocking-io/sync-file-operation'] })).toEqual([1, 2, 3]);
+    expect(run({ includeExperimental: true })).toEqual([1, 2, 3, 4]);
   });
 });

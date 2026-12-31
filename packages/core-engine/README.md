@@ -12,7 +12,7 @@ Node.js 18 or later. Types are included.
 
 ## Before you build on it
 
-The 39 rules come from eleven studies in [liangk/empirical-study](https://github.com/liangk/empirical-study). For every category we checked what the rules report against the source, and rebuilt them, because most of what the first versions reported was wrong. This is where they stand:
+The 38 rules come from eleven studies in [liangk/empirical-study](https://github.com/liangk/empirical-study). For every category we checked what the rules report against the source, and rebuilt them, because most of what the first versions reported was wrong. This is where they stand:
 
 | Category | Default scan | Findings that are real |
 |---|---|---|
@@ -20,8 +20,8 @@ The 39 rules come from eleven studies in [liangk/empirical-study](https://github
 | `redos` | On | 131 of 133 can be made to hang. Whether an attacker can reach them is not checked |
 | `memory` | On | 87 of 108 |
 | `payload` | On | 53 to 98% by rule, of the findings that can be judged. About half of the row-limit ones cannot |
-| `blocking-io` | On | 16 of 24 sampled at `medium` or above, about 7% of all |
-| `index` | On | Foreign keys are read exactly as Prisma reads them. The other three rules are not measured |
+| `blocking-io` | On, for calls that a request handler leads to | 54 of 70 sampled, in 74 applications kept apart for scoring |
+| `index` | On | Foreign keys are read exactly as Prisma reads them. Filters: 52 of 67, in 52 applications kept apart. Sorts, 0 of 2, are off |
 | `loop` | **Off** | 24 of 51 for two rules, about 4% for the other five |
 | `resource` | **Off** | 2 of 122 |
 | `bundle` | On, one of two rules | 17 of 28, on repositories kept apart for scoring |

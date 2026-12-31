@@ -37,8 +37,8 @@ const SYNC_FILE_METHODS = new Set([
  * it is proportional to the data, not a blocking I/O wait. They were in this
  * list and produced a finding for every hash construction in this package.
  *
- * `randomBytes(n)` without a callback is synchronous but takes microseconds
- * for the sizes anyone actually uses, so it is reported at low severity only.
+ * `randomBytes(n)` without a callback is synchronous but takes a microsecond or
+ * two for the sizes anyone actually uses, so it is low even in a handler.
  * The genuinely expensive ones are the key-derivation functions.
  */
 const SYNC_CRYPTO_METHODS = new Set([
@@ -331,7 +331,7 @@ function detectBlockingIoIssues(filePath: string, content: string, ast: any): Di
           const expensive = EXPENSIVE_CRYPTO_METHODS.has(methodName);
           issues.push({
             id: '', rule: 'blocking-io/sync-crypto-operation', category: 'blocking-io',
-            severity: expensive ? (inHandler ? 'high' : 'medium') : (inHandler ? 'medium' : 'low'),
+            severity: expensive ? (inHandler ? 'high' : 'medium') : 'low',
             file: filePath, line: loc.line, column: loc.column,
             title: `Blocking crypto operation: ${methodName}`,
             description: expensive
@@ -344,7 +344,7 @@ function detectBlockingIoIssues(filePath: string, content: string, ast: any): Di
             confidence: expensive ? 0.75 : 0.4,
           });
           noteRefactor();
-          if (!inHandler) later(expensive ? 'high' : 'medium');
+          if (!inHandler && expensive) later('high');
           return;
         }
 
@@ -458,6 +458,9 @@ function finalizeBlockingIo(issues: DiagnosticIssue[]): DiagnosticIssue[] {
         ? ` It is in a handler (${hp.handler}, ${where}), so it runs while the process is serving other work.`
         : ` It is reached from a handler (${hp.handler}, ${where}) ${hp.levels === 1 ? 'one call' : 'two calls'} up, so it runs while the process is serving other work.`);
   }
+  // High and critical mean that a request handler makes the call or was found to lead to it. The rest is left out of
+  // a default scan: in the Blocking I/O story 7 of 175 of them blocked a request (4%), against 11 of 17 above.
+  for (const issue of issues) if (issue.severity === 'low' || issue.severity === 'medium') issue.experimental = true;
   return issues;
 }
 

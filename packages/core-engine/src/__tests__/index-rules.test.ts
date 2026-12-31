@@ -78,7 +78,7 @@ function scanSchema(): DiagnosticIssue[] {
 function scanQueries(code: string): DiagnosticIssue[] {
   resetIndexRuleCache();
   fkRule.detect('prisma/schema.prisma', SCHEMA);
-  return queryRule.detect('src/routes/admin.ts', code);
+  return queryRule.finalize!(queryRule.detect('src/routes/admin.ts', code));
 }
 
 describe('parseSchema', () => {
@@ -402,10 +402,10 @@ describe('index/missing-filter-index', () => {
 
   it('reports a field no index leads with', () => {
     const issues = scanQueries(`
-      const rows = await prisma.subscriber.findMany({ where: { status: 'confirmed' } });
+      const rows = await prisma.subscriber.findMany({ where: { email } });
     `);
     expect(issues).toHaveLength(1);
-    expect(issues[0].title).toContain("'status'");
+    expect(issues[0].title).toContain("'email'");
   });
 
   it('does not treat operators as fields', () => {
@@ -469,13 +469,11 @@ describe('index/missing-filter-index', () => {
     `);
     const fields = issues.map(i => i.title);
     expect(fields.some(t => t.includes("'email'"))).toBe(true);
-    expect(fields.some(t => t.includes("'status'"))).toBe(true);
   });
 
-  it('reports a non-key column used as a filter alongside an indexed one', () => {
-    // AdminSession has @@index([projectAdminUserId]), so that field is served
-    // and userAgent is not. From subscribe-service's login path, which runs
-    // this deleteMany on every sign-in.
+  it('does not report a column next to an indexed one', () => {
+    // The first version of this test expected a finding for userAgent. The index on
+    // projectAdminUserId leaves the sessions of one admin, and that is a few rows.
     const issues = scanQueries(`
       await prisma.adminSession.deleteMany({
         where: {
@@ -484,9 +482,7 @@ describe('index/missing-filter-index', () => {
         },
       });
     `);
-    const titles = issues.map(i => i.title);
-    expect(titles.some(t => t.includes("'userAgent'"))).toBe(true);
-    expect(titles.some(t => t.includes("'projectAdminUserId'"))).toBe(false);
+    expect(issues).toEqual([]);
   });
 });
 
@@ -495,13 +491,13 @@ describe('index/missing-sort-index', () => {
     resetIndexRuleCache();
     fkRule.detect('prisma/schema.prisma', SCHEMA);
     return queryRule
-      .detect('src/routes/admin.ts', code)
+      .finalize!(queryRule.detect('src/routes/admin.ts', code))
       .filter(i => i.rule === 'index/missing-sort-index');
   }
 
   it('reports a real orderBy on an unindexed column', () => {
     const issues = sortIssues(`
-      const projects = await prisma.project.findMany({ orderBy: { createdAt: 'asc' } });
+      const projects = await prisma.project.findMany({ orderBy: { createdAt: 'asc' }, take: 10 });
     `);
     expect(issues).toHaveLength(1);
     expect(issues[0].title).toContain("'createdAt'");

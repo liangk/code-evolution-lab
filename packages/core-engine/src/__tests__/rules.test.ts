@@ -117,7 +117,7 @@ describe('blocking-io rules', () => {
       class C { show(req, res) { return fs.readFileSync('y'); } }
     `;
     const sev = detectAt('controllers/user.js', code).map((i: any) => i.severity).sort();
-    expect(sev).toEqual(['high', 'high', 'medium']);
+    expect(sev).toEqual(['high', 'high', 'low']);
   });
 
   it('reports zlib sync calls and randomFillSync', () => {

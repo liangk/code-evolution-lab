@@ -21,7 +21,6 @@ const VERSION: string = require('../package.json').version;
 // `.cjs` is collected since 1.5.0 (Blocking I/O Stage 2, item 2). Only rules
 // whose filePatterns list `*.cjs` read it: the blocking-io rules so far.
 const JS_EXTENSIONS = new Set(['.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs']);
-const PRISMA_FILES = new Set(['schema.prisma']);
 // Read by the bundle rules, to know which code belongs to which application. Not a file with code
 // in it, so it is not counted as scanned.
 const PACKAGE_FILE = 'package.json';
@@ -114,7 +113,7 @@ function collectFiles(dir: string, exclude: string[] = []): string[] {
       if (stat.isDirectory()) { walk(full); continue; }
       if (TEST_FILE.test(entry)) continue;
       const ext = extname(entry);
-      if (JS_EXTENSIONS.has(ext) || PRISMA_FILES.has(entry) || entry === PACKAGE_FILE) {
+      if (JS_EXTENSIONS.has(ext) || ext === '.prisma' || entry === PACKAGE_FILE) {
         files.push(full);
       }
     }
@@ -259,6 +258,11 @@ export function analyzeDirectory(options: ScanOptions, registry: RuleRegistry): 
     }
     for (const issue of out) issue.id = hashIssue(issue);
     allIssues = [...rest, ...out.filter(i => activeIds.has(i.rule))];
+  }
+
+  // A rule can mark single findings as experimental, once it has seen every file.
+  if (!includeExperimental) {
+    allIssues = allIssues.filter(i => !i.experimental || !!categories?.includes(i.category) || !!ruleFilter?.includes(i.rule));
   }
 
   // Filter by severity

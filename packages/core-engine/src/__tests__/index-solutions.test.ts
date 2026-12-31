@@ -53,18 +53,18 @@ model CampaignRecipient {
 
 /** One query of each kind the query rules report on. */
 const QUERIES = `
-  const confirmed = await prisma.subscriber.findMany({ where: { status: 'confirmed' } });
+  const confirmed = await prisma.subscriber.findMany({ where: { email } });
   const recent = await prisma.subscriber.findMany({
-    where: { status: 'confirmed', createdAt: { gte: since } },
+    where: { status, createdAt: { gte: since } },
   });
-  const projects = await prisma.project.findMany({ orderBy: { createdAt: 'desc' } });
+  const projects = await prisma.project.findMany({ orderBy: { createdAt: 'desc' }, take: 10 });
 `;
 
 function scanAll(schema = SCHEMA, queries = QUERIES): DiagnosticIssue[] {
   resetIndexRuleCache();
   const schemaIssues = fkRule.detect('prisma/schema.prisma', schema);
   const queryIssues = queryRule.detect('src/routes/subscribers.ts', queries);
-  return [...schemaIssues, ...queryIssues];
+  return queryRule.finalize!([...schemaIssues, ...queryIssues]);
 }
 
 async function solve(issue: DiagnosticIssue) {
@@ -78,12 +78,11 @@ function apply(schema: string, before: string, after: string): string {
 }
 
 describe('the rules attach what the generator needs', () => {
-  it('produces all four finding types from the fixture', () => {
+  it('produces all three finding types from the fixture', () => {
     const rules = new Set(scanAll().map(i => i.rule));
     expect(rules).toEqual(new Set([
       'index/missing-fk-index',
       'index/missing-filter-index',
-      'index/missing-composite',
       'index/missing-sort-index',
     ]));
   });
@@ -115,7 +114,7 @@ describe('the rules attach what the generator needs', () => {
 describe('every suggestion removes its own finding', () => {
   // The whole contract in one test: for each finding, paste the suggested
   // block over the original and rescan. The same finding must not come back.
-  it('holds for all four rule types', async () => {
+  it('holds for all three rule types', async () => {
     const issues = scanAll();
     expect(issues.length).toBeGreaterThanOrEqual(4);
 
@@ -183,7 +182,7 @@ describe('the suggestion is the reader\'s own model', () => {
   });
 
   it('keeps the column order of a composite index', async () => {
-    const composite = scanAll().find(i => i.rule === 'index/missing-composite')!;
+    const composite = scanAll().find(i => i.recommendation.includes('createdAt]'))!;
     const [solution] = await solve(composite);
     expect(solution.code).toContain('@@index([status, createdAt])');
     expect(solution.explanation).toMatch(/Column order matters/);

@@ -14,13 +14,13 @@
 
 Code Evolution Lab is a monorepo for the public tooling around empirical software diagnostics. It packages the research from [`liangk/empirical-study`](https://github.com/liangk/empirical-study) into practical developer tools: a CLI for local analysis, a GitHub Action for pull request checks, a reusable core engine, and replayable benchmark suites for reproducibility.
 
-The project focuses on performance patterns that have been studied empirically rather than stylistic lint rules. The public packages ship 39 rules across 11 categories, one per completed study. 26 run in a default scan; the others are experimental, because fewer than half of their findings were real when we scored them:
+The project focuses on performance patterns that have been studied empirically rather than stylistic lint rules. The public packages ship 38 rules across 11 categories, one per completed study. 24 run in a default scan; the others are experimental, because fewer than half of their findings were real when we scored them:
 
 - **N+1 queries** — ORM calls made once per loop iteration instead of batched
 - **Blocking I/O** — synchronous file, crypto and child-process calls on the event loop
 - **Memory leaks** — missing cleanup in React, Vue, Angular, timers, listeners and subscriptions
 - **Loop performance** — lists searched or copied once per item (experimental, `--category loop`)
-- **Missing Prisma indexes** — foreign-key, filter, sort and composite index gaps
+- **Missing Prisma indexes** — foreign keys without an index, and queries that read the whole table
 - **Bundle size** — a whole library sent to the browser for a few of its functions
 - **Large payloads** — queries with no row limit, and deep relations
 - **ReDoS** — regexes that hang on short input

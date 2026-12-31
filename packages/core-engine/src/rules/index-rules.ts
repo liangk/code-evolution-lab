@@ -1,38 +1,31 @@
 /**
- * Missing index rules — Study 05
+ * Missing index rules: Study 05, rebuilt in the Missing Index story (empirical-study/stories/02-missing-index).
  *
- * Detects 4 anti-patterns from a Prisma schema plus the query call sites that
- * use it:
- *   index/missing-fk-index     — a foreign key with no index
- *   index/missing-filter-index — a where-clause field no index can serve
- *   index/missing-sort-index   — an orderBy field with no index
- *   index/missing-composite    — a multi-field where with no composite index
+ * Reads the Prisma schema, and then the queries that use it:
+ *   index/missing-fk-index     : a foreign key with no index
+ *   index/missing-filter-index : a query whose filter no index can narrow, so that the whole table is read
+ *   index/missing-sort-index   : the first rows of a sorted table that no index keeps in order
  *
- * The first version of these rules had an 85% false-positive rate on a real
- * Prisma project, and missed the one foreign key that was genuinely unindexed.
- * Four things caused that, and each is handled explicitly below:
+ * Foreign keys. The first version guessed them from the name (`/Id$/`), did not read `@@unique`, and took every
+ * column of a composite index as indexed. This one reads `@relation(fields: [...])` and was compared with Prisma's own
+ * parser on 2,961 schemas. MySQL adds the index itself, so there a foreign key is only reported with
+ * `relationMode = "prisma"`.
  *
- *   1. `@@unique` was never parsed. The line-level matcher required a word
- *      character where `@` sits, so a composite unique — which Postgres
- *      implements as a real index — was invisible. Every query served by one
- *      was reported as unindexed.
+ * Queries (stage 4 of the story, 2026-12-31). The second version asked for an index on every column in a
+ * `where`. `where: { id, deletedAt: null }` is answered by the primary key, and `deletedAt` was still
+ * reported; so were relations, which are not columns. Those findings were
+ * 1,915 of the 8,818 in 51 applications. On 52 others the filter rule is now right in 52 of 67 (78%), and the sort
+ * rule, in 0 of 2, is experimental.
+ * A finding now needs all of this:
+ *   - every condition of the query is in the code (no variable, no spread);
+ *   - none of the conditions that have to hold is on the first column of an index, and none goes through
+ *     another table;
+ *   - one of them is on a column that an index would help with: not a boolean or an enum, not `null`, `not` or
+ *     `contains`, not one fixed text such as `status: 'active'`.
+ * One finding per model and set of columns, with the other places that need it.
  *
- *   2. Composite indexes marked every column as independently indexed.
- *      `@@index([projectId, createdAt])` cannot serve `WHERE createdAt = x`;
- *      only a *leading* column is usable on its own.
- *
- *   3. Foreign keys were guessed from the field name (`/Id$/` plus a String or
- *      Int type) rather than read from `@relation(fields: [...])`, which is
- *      the declaration. A `BigInt` foreign key was therefore never seen.
- *
- *   4. Query call sites were matched with a line regex over a ten-line window.
- *      `where:\s*\{([^}]+)\}` stops at the first `}`, so a nested operator
- *      object leaked `in`, `gte` and `lt` into the field list, Prisma's
- *      compound-key selector `projectId_email` was read as a column, and a
- *      window starting at one query picked up the `where` of the next one —
- *      reporting fields of one model against another model's name.
- *
- * Query analysis is now AST-based and index coverage is modelled properly.
+ * Removed: index/missing-composite, which asked for a composite index where a single one already narrows the
+ * query. Whether that is worth another index depends on how many rows are left, and the code does not say.
  */
 
 import { parse } from '@babel/parser';
@@ -40,19 +33,18 @@ import traverse from '@babel/traverse';
 import * as t from '@babel/types';
 import type { RuleDefinition, DiagnosticIssue } from '../types';
 
-const PRISMA_PATTERNS = ['schema.prisma'];
+const PRISMA_PATTERNS = ['*.prisma'];   // a schema can be split over a folder
 const TS_PATTERNS = ['*.ts', '*.tsx', '*.js', '*.mjs'];
 
-/**
- * Prisma filter operators and logical combinators. These appear as object keys
- * inside a `where` clause but are not columns.
- */
-const WHERE_OPERATORS = new Set([
-  'equals', 'not', 'in', 'notIn', 'lt', 'lte', 'gt', 'gte',
-  'contains', 'startsWith', 'endsWith', 'mode', 'search',
-  'every', 'some', 'none', 'is', 'isNot', 'isSet', 'has', 'hasEvery', 'hasSome',
-  'AND', 'OR', 'NOT',
-]);
+/** Code whose queries nobody waits for. */
+const NOT_PRODUCT_PATH = new RegExp([
+  String.raw`(^|/)([\w.-]*[-_.])?(tests?|specs?|e2e)([-_.][\w.-]*)?(/|$)`,
+  String.raw`(^|/)(__tests__|__mocks__|__fixtures__|fixtures|mocks?|cypress|playwright|testing)(/|$)`,
+  String.raw`[._-](tests?|spec|test-d|e2e|e2e-spec|cy|stories|story|bench)(\.\w+)*\.[cm]?[jt]sx?$`,
+  String.raw`(^|/)(examples?|samples?|sandbox|playgrounds?|benchmarks?|demos?|docs?)(/|$)`,
+  String.raw`(^|/)(scripts|bin)(/|$)`,
+  String.raw`(^|/)(migrations?|upgrades?|seeds?|seeders?)(/|$)|\.seed\.|(^|/)(migrate|migration|upgrade|seed)s?\.\w+$`,
+].join('|'), 'i');
 
 // ---------------------------------------------------------------------------
 // Prisma schema model
@@ -130,17 +122,6 @@ function servesFieldSet(model: ModelInfo, fields: string[]): boolean {
     }
     return true;
   });
-}
-
-/**
- * Prisma's compound-key selector: `where: { projectId_email: { ... } }` targets
- * `@@unique([projectId, email])` by name. Such a query is served by definition.
- */
-function compoundSelectorFor(model: ModelInfo, key: string): string[] | null {
-  for (const { columns } of model.indexes) {
-    if (columns.length > 1 && columns.join('_') === key) return columns;
-  }
-  return null;
 }
 
 /**
@@ -381,7 +362,7 @@ export interface ForeignKeyCoverage {
  * A composite foreign key counts as covered only when a single index leads
  * with *all* of its columns. An index leading with just the first column does
  * help Postgres, but it still re-checks the remaining columns row by row,
- * which is the same standard `missing-composite` applies to filters.
+ * so it is not taken as covered.
  */
 export function foreignKeyCoverage(models: Map<string, ModelInfo>): ForeignKeyCoverage[] {
   const out: ForeignKeyCoverage[] = [];
@@ -404,6 +385,11 @@ export function foreignKeyCoverage(models: Map<string, ModelInfo>): ForeignKeyCo
 // ---------------------------------------------------------------------------
 
 let schemaModels: Map<string, ModelInfo> = new Map();
+/** Every definition of a model: an application can have one schema per database. */
+let definitions: Map<string, ModelInfo[]> = new Map();
+let sites: QuerySite[] = [];
+/** Folders whose datasource adds an index to every foreign key by itself. */
+let indexedByDatabase: Set<string> = new Set();
 
 /** Query call sites examined this scan. Not derivable from the registry. */
 let querySitesExamined = 0;
@@ -416,6 +402,9 @@ let querySitesExamined = 0;
  */
 export function resetIndexRuleCache(): void {
   schemaModels = new Map();
+  definitions = new Map();
+  sites = [];
+  indexedByDatabase = new Set();
   querySitesExamined = 0;
 }
 
@@ -461,9 +450,18 @@ export function indexRuleMetrics(): Record<string, number> {
 // Schema-level detection
 // ---------------------------------------------------------------------------
 
+const folderOf = (file: string): string => file.replace(/\\/g, '/').split('/').slice(0, -1).join('/');
+
 function detectSchemaIssues(filePath: string, _content: string, _ast: any): DiagnosticIssue[] {
   const models = parseSchema(_content);
-  models.forEach((model, name) => schemaModels.set(name, model));
+  for (const [name, model] of models) {
+    schemaModels.set(name, model);
+    definitions.set(name, [...(definitions.get(name) ?? []), model]);
+  }
+  // InnoDB creates the index with the constraint. With relationMode = "prisma" there is no constraint.
+  const datasource = stripComments(_content).match(/\bdatasource\s+\w+\s*\{([^}]*)\}/)?.[1] ?? '';
+  if (/provider\s*=\s*"mysql"/.test(datasource) && !/relationMode\s*=\s*"prisma"/.test(datasource)) indexedByDatabase.add(folderOf(filePath));
+  if (NOT_PRODUCT_PATH.test(filePath.replace(/\\/g, '/'))) return [];
 
   const issues: DiagnosticIssue[] = [];
 
@@ -496,252 +494,247 @@ function detectSchemaIssues(filePath: string, _content: string, _ast: any): Diag
 // ---------------------------------------------------------------------------
 
 interface QuerySite {
-  model: ModelInfo;
+  file: string;
   line: number;
   column: number;
-  whereFields: string[];
-  orderByFields: string[];
-  /** The query targets a composite unique by name, so it is served already. */
-  usesCompoundSelector: boolean;
+  model: string;
+  kind: 'filter' | 'sort';
+  columns: string[];
 }
 
 /** `prisma.subscriber.findMany(...)` / `tx.subscriber.count(...)` → "Subscriber". */
 function prismaModelName(callee: any): string | null {
-  if (!t.isMemberExpression(callee) || !t.isIdentifier(callee.property)) return null;
-
   const owner = callee.object;
   if (!t.isMemberExpression(owner) || !t.isIdentifier(owner.property)) return null;
-
   const rootName = t.isIdentifier(owner.object)
     ? owner.object.name
     : t.isMemberExpression(owner.object) && t.isIdentifier(owner.object.property)
       ? owner.object.property.name
       : null;
-
-  if (!rootName) return null;
-  if (!/^(prisma|prismaClient|db|tx|trx|client)$/i.test(rootName)) return null;
-
+  if (!rootName || !/^(prisma|prismaClient|db|tx|trx|client)$/i.test(rootName)) return null;
   const raw = owner.property.name;
   return raw.charAt(0).toUpperCase() + raw.slice(1);
 }
 
-/** Collect real column names from a where object, skipping operators. */
-function collectWhereFields(
-  node: any,
-  model: ModelInfo,
-  out: Set<string>,
-  state: { compound: boolean },
-  depth = 0,
-): void {
-  if (!t.isObjectExpression(node) || depth > 6) return;
+const SCALARS = new Set(['String', 'Int', 'BigInt', 'Float', 'Decimal', 'DateTime', 'Bytes', 'Boolean', 'Json']);
+/** Types with enough different values for an index on the column to leave few rows. */
+const SELECTIVE = new Set(['String', 'Int', 'BigInt', 'Float', 'Decimal', 'DateTime', 'Bytes']);
+const EQUAL = new Set(['equals', 'in']);
+const RANGE = new Set(['gt', 'gte', 'lt', 'lte']);
 
-  for (const prop of node.properties) {
-    if (!t.isObjectProperty(prop)) continue;
-    const key = t.isIdentifier(prop.key) ? prop.key.name : t.isStringLiteral(prop.key) ? prop.key.value : null;
-    if (!key) continue;
+/**
+ * What a filter leaves the database to do.
+ *   served  : an index narrows it
+ *   unknown : it depends on something that is not in this code, or goes through another table
+ *   scan    : no index narrows it. `equal` and `range` are the columns for which one would, if any
+ */
+type Access = { kind: 'served' } | { kind: 'unknown' } | { kind: 'scan'; equal: string[]; range: string[]; text: boolean };
 
-    // Logical combinators hold nested where objects.
-    if (key === 'AND' || key === 'OR' || key === 'NOT') {
-      if (t.isArrayExpression(prop.value)) {
-        for (const element of prop.value.elements) collectWhereFields(element, model, out, state, depth + 1);
-      } else {
-        collectWhereFields(prop.value, model, out, state, depth + 1);
-      }
-      continue;
-    }
+const keyOf = (prop: any): string | null =>
+  prop.computed ? null : t.isIdentifier(prop.key) ? prop.key.name : t.isStringLiteral(prop.key) ? prop.key.value : null;
 
-    if (WHERE_OPERATORS.has(key)) continue;
+const unwrap = (node: any): any => {
+  while (t.isTSAsExpression(node) || t.isTSSatisfiesExpression(node) || t.isTSNonNullExpression(node) || t.isParenthesizedExpression(node)) node = node.expression;
+  return node;
+};
 
-    // `projectId_email: { ... }` selects a composite unique by name.
-    if (compoundSelectorFor(model, key)) {
-      state.compound = true;
-      continue;
-    }
+/** A value written in the code is the same on every call: `status: 'active'`, `type: { in: ['a', 'b'] }`. */
+const isFixed = (node: any): boolean => {
+  node = unwrap(node);
+  return t.isStringLiteral(node) || t.isNumericLiteral(node) || (t.isArrayExpression(node) && node.elements.every(isFixed))
+    || (t.isMemberExpression(node) && !node.computed && t.isIdentifier(node.object) && /^[A-Z]/.test(node.object.name));   // Status.ACTIVE
+};
 
-    // A relation filter (`project: { slug: ... }`) constrains another model;
-    // it says nothing about an index on this one.
-    if (!model.fields.has(key)) continue;
-
-    out.add(key);
-  }
-}
-
-function collectOrderByFields(node: any, model: ModelInfo, out: Set<string>): void {
-  const fromObject = (obj: any) => {
-    if (!t.isObjectExpression(obj)) return;
-    for (const prop of obj.properties) {
-      if (!t.isObjectProperty(prop)) continue;
-      const key = t.isIdentifier(prop.key) ? prop.key.name : null;
-      if (key && model.fields.has(key)) out.add(key);
-    }
+function accessOf(where: any, model: ModelInfo): Access {
+  where = unwrap(where);
+  if (!t.isObjectExpression(where)) return { kind: 'unknown' };
+  const equal: string[] = [], range: string[] = [];
+  let served = false, unknown = false, text = false;
+  const take = (inner: Access) => {
+    if (inner.kind === 'served') served = true;
+    else if (inner.kind === 'unknown') unknown = true;
+    else { equal.push(...inner.equal); range.push(...inner.range); text ||= inner.text; }
   };
 
-  if (t.isArrayExpression(node)) node.elements.forEach(fromObject);
-  else fromObject(node);
+  for (const prop of where.properties) {
+    if (!t.isObjectProperty(prop)) { unknown = true; continue; }          // ...(teamId ? { teamId } : {})
+    const key = keyOf(prop);
+    const value = unwrap(prop.value);
+    if (key === 'AND') {
+      if (t.isArrayExpression(value)) value.elements.forEach((e: any) => take(accessOf(e, model)));
+      else take(accessOf(value, model));
+      continue;
+    }
+    if (key === 'OR') {
+      if (!t.isArrayExpression(value) || value.elements.length === 0) { unknown = true; continue; }
+      const branches = value.elements.map((e: any) => accessOf(e, model));
+      if (branches.every((b: Access) => b.kind === 'served')) served = true;
+      // One branch without an index reads the whole table. Naming one index would not be the whole answer.
+      else unknown = true;
+      continue;
+    }
+    if (key === 'NOT') { text = true; continue; }
+    const field = key ? model.fields.get(key) : undefined;
+    const type = field?.type.replace(/[?[\]]/g, '') ?? '';
+    // A relation, a compound key (`projectId_email`), or a name that this schema does not have
+    if (!field || (!SCALARS.has(type) && (schemaModels.has(type) || type === 'unknown')) || field.type.includes('[')) { unknown = true; continue; }
+    if (t.isIdentifier(value) && value.name === 'undefined') continue;
+
+    let use: 'equal' | 'range' | 'none' = 'equal', fixed = isFixed(value);
+    if (t.isNullLiteral(value) || t.isBooleanLiteral(value)) use = 'none';
+    else if (t.isObjectExpression(value)) {
+      const operators = value.properties.map((q: any) => (t.isObjectProperty(q) ? keyOf(q) : null));
+      const operand = value.properties.find((q: any) => t.isObjectProperty(q) && EQUAL.has(keyOf(q) ?? '')) as any;
+      if (operators.includes(null)) { unknown = true; continue; }
+      if (operand) { fixed = isFixed(operand.value); if (t.isNullLiteral(unwrap(operand.value))) use = 'none'; }
+      else if (operators.some((o: string | null) => RANGE.has(o!))) use = 'range';
+      else { use = 'none'; text ||= operators.some((o: string | null) => /contains|endsWith|startsWith|search|path|has/.test(o!)); }
+    }
+    // An index on the column narrows the query, or at least might: a flag that few rows have is a good index
+    if (servesField(model, key!) && !(t.isObjectExpression(value) && use === 'none')) { served = true; continue; }
+    if (type === 'Json') text = true;
+    if (use === 'none' || fixed || !SELECTIVE.has(type)) continue;
+    (use === 'range' ? range : equal).push(key!);
+  }
+  if (served) return { kind: 'served' };
+  if (unknown) return { kind: 'unknown' };
+  return { kind: 'scan', equal: [...new Set(equal)], range: [...new Set(range)], text };
 }
 
-function findQuerySites(content: string): QuerySite[] {
+/** The first column of `orderBy`, if it is a column of this table and is written in the code. */
+function firstSort(node: any, model: ModelInfo): string | null {
+  node = unwrap(node);
+  if (t.isArrayExpression(node)) node = unwrap(node.elements[0]);
+  if (!t.isObjectExpression(node) || !t.isObjectProperty(node.properties[0])) return null;
+  const key = keyOf(node.properties[0]);
+  const type = key ? model.fields.get(key)?.type.replace('?', '') : undefined;
+  return key && type && SELECTIVE.has(type) ? key : null;
+}
+
+const NARROWED = /^(findMany|findFirst|findFirstOrThrow|count|aggregate|groupBy|updateMany|updateManyAndReturn|deleteMany)$/;
+
+function collectQuerySites(file: string, content: string): void {
   let ast;
   try {
     ast = parse(content, {
       sourceType: 'unambiguous',
-      plugins: ['typescript', 'jsx', 'decorators-legacy'],
+      plugins: ['typescript', 'jsx', 'decorators-legacy', 'decoratorAutoAccessors'],
       errorRecovery: true,
     });
   } catch {
-    return [];
+    return;
   }
-
-  const sites: QuerySite[] = [];
 
   traverse(ast, {
     noScope: true,
     CallExpression(path: any) {
       const node = path.node;
-      const method = t.isMemberExpression(node.callee) && t.isIdentifier(node.callee.property)
-        ? node.callee.property.name
-        : null;
-      if (!method || !/^(findMany|findFirst|findUnique|findFirstOrThrow|findUniqueOrThrow|count|aggregate|groupBy|updateMany|deleteMany)$/.test(method)) {
+      if (!t.isMemberExpression(node.callee) || !t.isIdentifier(node.callee.property)) return;
+      const method = node.callee.property.name;
+      if (!NARROWED.test(method) && !/^findUnique(OrThrow)?$/.test(method)) return;
+      const name = prismaModelName(node.callee);
+      const models = name ? definitions.get(name) : undefined;
+      const loc = node.loc?.start;
+      if (!name || !models || !loc) return;
+      const arg = unwrap(node.arguments[0]);
+      if (arg && !t.isObjectExpression(arg)) return;
+      const option = (key: string) => arg?.properties.find((p: any) => t.isObjectProperty(p) && keyOf(p) === key)?.value;
+      const where = option('where'), orderBy = option('orderBy');
+      if (!where && !orderBy) return;
+      querySitesExamined++;
+      if (!NARROWED.test(method) || arg.properties.some((p: any) => t.isSpreadElement(p))) return;   // by its unique key, or not all of it is here
+
+      // With one schema per database, an index in any of them is enough to leave the query alone.
+      const all = models.map((m) => (where ? accessOf(where, m) : { kind: 'scan', equal: [], range: [], text: false } as Access));
+      if (all.some((a) => a.kind !== 'scan')) return;
+      const { equal, range, text } = all[0] as Extract<Access, { kind: 'scan' }>;
+      const at = { file, line: loc.line, column: loc.column, model: name };
+      if (equal.length + range.length > 0) {
+        sites.push({ ...at, kind: 'filter', columns: [...equal.slice(0, 3), ...(equal.length < 3 ? range.slice(0, 1) : [])] });
         return;
       }
-
-      const modelName = prismaModelName(node.callee);
-      if (!modelName) return;
-
-      const model = schemaModels.get(modelName);
-      if (!model) return;
-
-      const arg = node.arguments[0];
-      if (!t.isObjectExpression(arg)) return;
-      const loc = node.loc?.start;
-      if (!loc) return;
-
-      const whereFields = new Set<string>();
-      const orderByFields = new Set<string>();
-      const state = { compound: false };
-
-      for (const prop of arg.properties) {
-        if (!t.isObjectProperty(prop) || !t.isIdentifier(prop.key)) continue;
-        if (prop.key.name === 'where') collectWhereFields(prop.value, model, whereFields, state);
-        if (prop.key.name === 'orderBy') collectOrderByFields(prop.value, model, orderByFields);
-      }
-
-      if (whereFields.size === 0 && orderByFields.size === 0 && !state.compound) return;
-
-      sites.push({
-        model,
-        line: loc.line,
-        column: loc.column,
-        whereFields: [...whereFields],
-        orderByFields: [...orderByFields],
-        usesCompoundSelector: state.compound,
-      });
+      // Without a limit every row is wanted, and then an index does not save the reading.
+      const limited = !!option('take') || /^findFirst/.test(method);
+      const sort = orderBy && limited && !text ? firstSort(orderBy, models[0]) : null;
+      if (sort && !models.some((m) => servesField(m, sort))) sites.push({ ...at, kind: 'sort', columns: [sort] });
     },
   });
-
-  return sites;
 }
 
 function detectQueryIssues(filePath: string, content: string, _ast: any): DiagnosticIssue[] {
-  if (schemaModels.size === 0) return [];
-  if (!/\b(prisma|prismaClient|db|tx|trx|client)\s*\.\s*\w+\s*\./.test(content)) return [];
+  if (definitions.size === 0 || NOT_PRODUCT_PATH.test(filePath.replace(/\\/g, '/'))) return [];
+  if (!/\b(prisma\w*|db|tx|trx|client)\s*\.\s*\w+\s*\./i.test(content)) return [];
+  collectQuerySites(filePath, content);
+  return [];
+}
 
-  const issues: DiagnosticIssue[] = [];
-
-  for (const site of findQuerySites(content)) {
-    querySitesExamined++;
-    const { model, whereFields, orderByFields } = site;
-
-    // A compound-unique selector is served by that unique index by definition.
-    // Otherwise, ask whether the filter *as a whole* is served before looking
-    // at fields individually: `where: { projectId, createdAt }` against
-    // `@@index([projectId, createdAt])` is fully covered, even though
-    // `createdAt` does not lead any index on its own.
-    const filterFullyServed = whereFields.length > 0 && servesFieldSet(model, whereFields);
-
-    if (!site.usesCompoundSelector && !filterFullyServed) {
-      for (const field of whereFields) {
-        if (servesField(model, field)) continue;
-        issues.push({
-          id: '', rule: 'index/missing-filter-index', category: 'index', severity: 'high',
-          file: filePath, line: site.line, column: site.column,
-          title: `Field '${field}' filtered on '${model.name}' has no index`,
-          description:
-            `This query filters '${model.name}' by '${field}', and no index on that model leads with ` +
-            `'${field}'. Postgres can only use an index for a leading column, so this is a sequential scan.`,
-          codeBefore: model.source,
-          recommendation: indexRecommendation(model.name, [field]),
-          studyReference: 'Study 05, BM-01',
-          empiricalSpeedup: 'Seq Scan → Index Scan (10–1000× at scale)',
-          confidence: 0.8,
-        });
-      }
-
-      if (whereFields.length >= 2) {
-        issues.push({
-          id: '', rule: 'index/missing-composite', category: 'index', severity: 'medium',
-          file: filePath, line: site.line, column: site.column,
-          title: `Multi-field filter on '${model.name}' [${whereFields.join(', ')}] has no composite index`,
-          description:
-            `No index on '${model.name}' starts with these ${whereFields.length} fields. Postgres can use ` +
-            `one single-column index and then re-check the rest row by row.`,
-          codeBefore: model.source,
-          recommendation: indexRecommendation(model.name, whereFields),
-          studyReference: 'Study 05, BM-04',
-          empiricalSpeedup: 'Composite index eliminates the filter + recheck step',
-          confidence: 0.65,
-        });
-      }
-    }
-
-    // Sorting is reported only where an orderBy actually appears. The previous
-    // version reported any field named createdAt or updatedAt on the theory
-    // that it was "commonly used in orderBy", which is a guess about code it
-    // had not looked at.
-    for (const field of orderByFields) {
-      if (servesField(model, field)) continue;
-      issues.push({
-        id: '', rule: 'index/missing-sort-index', category: 'index', severity: 'medium',
-        file: filePath, line: site.line, column: site.column,
-        title: `Sorting '${model.name}' by '${field}' with no index`,
+/** One finding per index that is missing, at the first query that needs it. */
+export function finalizeIndexIssues(issues: DiagnosticIssue[]): DiagnosticIssue[] {
+  const out = issues.filter((i) => i.rule !== 'index/missing-fk-index' || !indexedByDatabase.has(folderOf(i.file)));
+  // One index can serve several queries: `email` for { email, expires } and for { email, createdAt }.
+  const groups: Array<{ sites: QuerySite[]; columns: string[] }> = [];
+  for (const site of sites) {
+    // An unindexed foreign key has its own finding, in the schema.
+    const open = foreignKeyCoverage(new Map([[site.model, definitions.get(site.model)![0]]])).filter((k) => !k.indexed);
+    if (open.some((k) => k.columns.some((c) => site.columns.includes(c)))) continue;
+    const group = groups.find((g) => g.sites[0].kind === site.kind && g.sites[0].model === site.model && g.columns.some((c) => site.columns.includes(c)));
+    if (group) { group.sites.push(site); group.columns = group.columns.filter((c) => site.columns.includes(c)); }
+    else groups.push({ sites: [site], columns: site.columns });
+  }
+  for (const { sites: [first, ...others], columns } of groups) {
+    const { model, kind } = first;
+    const source = definitions.get(model)![0].source;
+    const list = columns.map((c) => `'${c}'`).join(' and ');
+    const more = others.length === 0 ? '' : ` ${others.length} more ${others.length === 1 ? 'query needs' : 'queries need'} it: `
+      + others.slice(0, 3).map((o) => `${o.file.replace(/\\/g, '/')}:${o.line}`).join(', ') + (others.length > 3 ? ', ...' : '') + '.';
+    const base = {
+      id: '', category: 'index' as const, severity: 'medium' as const, file: first.file, line: first.line, column: first.column,
+      codeBefore: source, recommendation: indexRecommendation(model, columns),
+    };
+    if (kind === 'filter') {
+      out.push({
+        ...base, rule: 'index/missing-filter-index',
+        title: `'${model}' is searched by ${list} with no index`,
         description:
-          `This query orders by '${field}' and no index leads with it, so Postgres sorts the result ` +
-          `set in memory. The cost grows with the number of rows matched, not returned.`,
-        codeBefore: model.source,
-        recommendation: indexRecommendation(model.name, [field]),
+          `No condition of this query is on the first column of an index, so the database reads the whole '${model}' ` +
+          `table to find the rows.${more} It does not matter while the table is small.`,
+        studyReference: 'Study 05, BM-01',
+        empiricalSpeedup: 'grows with the table',
+        confidence: 0.6,
+      });
+    } else {
+      out.push({
+        ...base, rule: 'index/missing-sort-index',
+        title: `The first rows of '${model}' by ${list}, with no index`,
+        description:
+          `This query wants a few rows in the order of ${list}, and no index has that order. So the database reads ` +
+          `and sorts the whole '${model}' table each time.${more} It does not matter while the table is small.`,
         studyReference: 'Study 05, BM-02',
-        empiricalSpeedup: 'Eliminates an O(n log n) sort',
-        confidence: 0.75,
+        empiricalSpeedup: 'grows with the table',
+        confidence: 0.6,
       });
     }
   }
-
-  return issues;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
 // Rule exports
 // ---------------------------------------------------------------------------
 
+const shared = { reset: resetIndexRuleCache, metrics: indexRuleMetrics, finalize: finalizeIndexIssues, needsAst: false };
+
 export const indexRules: RuleDefinition[] = [
   {
     id: 'index/missing-fk-index', name: 'Missing FK Index', category: 'index', severity: 'high',
-    filePatterns: PRISMA_PATTERNS, needsAst: false, detect: detectSchemaIssues,
-    reset: resetIndexRuleCache, metrics: indexRuleMetrics,
+    filePatterns: PRISMA_PATTERNS, detect: detectSchemaIssues, ...shared,
   },
   {
-    id: 'index/missing-sort-index', name: 'Missing Sort Index', category: 'index', severity: 'medium',
-    filePatterns: TS_PATTERNS, needsAst: false, detect: detectQueryIssues,
-    reset: resetIndexRuleCache, metrics: indexRuleMetrics,
+    id: 'index/missing-filter-index', name: 'Missing Filter Index', category: 'index', severity: 'medium',
+    filePatterns: TS_PATTERNS, detect: detectQueryIssues, ...shared,
   },
   {
-    id: 'index/missing-filter-index', name: 'Missing Filter Index', category: 'index', severity: 'high',
-    filePatterns: TS_PATTERNS, needsAst: false, detect: detectQueryIssues,
-    reset: resetIndexRuleCache, metrics: indexRuleMetrics,
-  },
-  {
-    id: 'index/missing-composite', name: 'Missing Composite Index', category: 'index', severity: 'medium',
-    filePatterns: TS_PATTERNS, needsAst: false, detect: detectQueryIssues,
-    reset: resetIndexRuleCache, metrics: indexRuleMetrics,
+    id: 'index/missing-sort-index', name: 'Missing Sort Index', category: 'index', severity: 'medium', experimental: true,
+    filePatterns: TS_PATTERNS, detect: detectQueryIssues, ...shared,
   },
 ];

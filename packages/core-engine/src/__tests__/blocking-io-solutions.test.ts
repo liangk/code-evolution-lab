@@ -14,7 +14,7 @@ function recommendations(files: Record<string, string>) {
   }
   const registry = new RuleRegistry();
   registry.registerAll(blockingIoRules);
-  return analyzeDirectory({ targetPath: root }, registry).issues
+  return analyzeDirectory({ targetPath: root, includeExperimental: true }, registry).issues
     .sort((a, b) => (a.file + a.line).localeCompare(b.file + b.line))
     .map(i => `${i.file.replace(/\\/g, '/')}:${i.line} ${i.recommendation}`);
 }

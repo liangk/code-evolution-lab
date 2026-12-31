@@ -67,6 +67,12 @@ export interface DiagnosticIssue {
   empiricalSpeedup?: string;
   /** Detection confidence 0.0–1.0. */
   confidence: number;
+  /**
+   * Left out of a default scan, like the findings of an experimental rule: reported when the scan names the
+   * category or the rule, or sets `includeExperimental`. For a rule that is right about some of its findings
+   * and can tell which: a blocking call that no request handler was found to reach.
+   */
+  experimental?: true;
 }
 
 // ---------------------------------------------------------------------------

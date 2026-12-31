@@ -36,7 +36,7 @@ Notes for users:
 
 On every pull request, this action:
 
-1. **Scans** your codebase with the 26 rules that run by default, in seven categories. Four more categories are experimental and need the CLI
+1. **Scans** your codebase with the 24 rules that run by default, in seven categories. Four more categories are experimental and need the CLI
 2. **Filters** to only report issues in files changed by the PR
 3. **Compares** against your baseline (if `.codeevolution/baseline.json` exists)
 4. **Comments** on the PR with actionable diagnostics and empirical evidence
@@ -141,7 +141,7 @@ The action looks for `.codeevolution/baseline.json` at the repo root first, then
 | **Blocking I/O** | 6 anti-patterns (sync file, crypto, zlib, child-process, DB, isolated-vm) | Study 02: Blocking I/O |
 | **Memory** | 6 anti-patterns (useEffect, listeners, timers, subscriptions) | Study 03: Memory Leaks |
 | **Loop** | Experimental, not run by the action (use the CLI with `--category loop`) | Study 04: Loop Performance |
-| **Index** | 4 anti-patterns (FK, filter, sort, composite — Prisma) | Study 05: Missing Index |
+| **Index** | 2 anti-patterns (foreign key, filter; Prisma) | Study 05: Missing Index |
 | **Resource** | Experimental, not run by the action (use the CLI with `--category resource`) | Study 06: Resource Leaks |
 | **Bundle** | 1 anti-pattern (a whole library such as lodash in the browser code) | Study 07: Bundle Bloat |
 | **DOM** | Experimental, not run by the action (use the CLI with `--category dom`) | Study 08: DOM Manipulation |

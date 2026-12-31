@@ -14,6 +14,9 @@ nearly all of them were wrong or did not matter. A default scan now makes 14 of 
 The new rules were scored on repositories kept apart, against a bar set beforehand: a rule runs by default
 only if at least half of its findings there are real. One of the six new rules got there.
 
+Then two categories that were already on were held to the same bar, blocking I/O and missing indexes. Together they
+made more than half of what a default scan still reported, and most of that was not real either.
+
 ### Upgrading
 
 - **A default scan reports far less.** Scores go up, and a baseline made with an older version shows
@@ -29,8 +32,11 @@ only if at least half of its findings there are real. One of the six new rules g
   | `dom/innerhtml-user-input`, `dom/document-write` | Nothing. Use a security scanner that follows the value |
   | `caching/repeated-expensive-call` | `caching/repeated-query`, for database reads and `GET` requests only |
   | `caching/api-without-cache` | Nothing |
+  | `index/missing-composite` | Nothing. It asked for a second index where one already narrows the query |
   | `loop/chained-array-methods` | Nothing. Its condition could never be true, so it never reported anything |
 
+- **Blocking calls that no request handler leads to are left out** of a default scan. Name the category, or use
+  `--experimental`, to see them.
 - **The GitHub Action** runs the default rules, so it no longer comments on loops, DOM or caching. No rule in
   those categories was `critical` except `dom/innerhtml-user-input`, which failed a build by default.
 
@@ -59,6 +65,12 @@ only if at least half of its findings there are real. One of the six new rules g
 
 ### Changed
 
+- `index/missing-filter-index` reports a query only if no index can narrow it, and is `medium`. It used to report every
+  column in a `where` that had no index, next to a primary key too. One finding per missing index. On 52
+  applications kept apart for scoring 52 of its 67 findings were real.
+- `index/missing-sort-index` is experimental, and reports only the first rows of a sorted table. 0 of 2 real.
+- `blocking-io/*`: on 74 applications kept apart, 54 of 70 sampled findings of a default scan were real.
+  `randomBytes` is `low` everywhere, because it takes a microsecond or two.
 - `loop/sequential-await`, `loop/nested-loops`, `loop/nested-array-methods`,
   `loop/regex-in-loop` and `loop/json-parse-in-loop` are `low`, and say when there is
   nothing to change. `sequential-await` no longer advises `Promise.all` without a limit.
@@ -66,6 +78,8 @@ only if at least half of its findings there are real. One of the six new rules g
 
 ### Fixed
 
+- `index/missing-fk-index` reads a Prisma schema that is split over several files, and no longer reports foreign
+  keys on MySQL, where the database adds the index, unless `relationMode = "prisma"` is set.
 - Files with `accessor` fields (Lit) or Flow types are read. They were skipped without a
   word, by every rule: 762 files in the 71 repositories of the Loops story.
 - A scan no longer takes minutes on a generated file of a few megabytes. The old caching rule walked the

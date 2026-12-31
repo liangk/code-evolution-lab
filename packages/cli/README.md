@@ -24,8 +24,8 @@ It runs on your machine and needs Node.js 18 or later.
 | [ReDoS](https://github.com/liangk/empirical-study/tree/main/stories/07-redos) | On | 313 repositories | 35% hang | **131 of 133** hang |
 | [Memory leaks](https://github.com/liangk/empirical-study/tree/main/stories/06-memory-leaks) | On | 404 source trees | about 8% real | **87 of 108** real, 59 of them in ordinary use |
 | [Large payloads](https://github.com/liangk/empirical-study/tree/main/stories/03-large-payloads) | On | 283 repositories | about 9% real | **53 to 98%** by rule, of the findings that can be judged. About half of the row-limit ones cannot |
-| [Blocking I/O](https://github.com/liangk/empirical-study/tree/main/stories/04-blocking-io) | On | 237 repositories | about 4% real | **16 of 24** sampled at `medium` or above. About 7% of all, because `low` is mostly harmless |
-| [Missing indexes](https://github.com/liangk/empirical-study/tree/main/stories/02-missing-index) | On | 2,961 Prisma schemas | 5 of 31 right, on one project | Foreign keys: read exactly as Prisma reads them. The other three rules: **not measured** |
+| [Blocking I/O](https://github.com/liangk/empirical-study/tree/main/stories/04-blocking-io) | On | 74 applications | about 4% real | **54 of 70** sampled. Calls that no request handler leads to are left out: about 4% of those are real |
+| [Missing indexes](https://github.com/liangk/empirical-study/tree/main/stories/02-missing-index) | On | 2,961 Prisma schemas, 52 applications | 5 of 31 right, on one project | Foreign keys: read exactly as Prisma reads them. Filters: **52 of 67** real |
 | [Loops](https://github.com/liangk/empirical-study/tree/main/stories/08-loops) | **Off** | 25 applications | about 4% real | **24 of 51** real |
 | [Resource leaks](https://github.com/liangk/empirical-study/tree/main/stories/05-resource-leaks) | **Off** | 359 repositories | almost none | **2 of 122** real |
 | [Bundle size](https://github.com/liangk/empirical-study/tree/main/stories/09-bundle-size) | On | 969 repositories | 9 of 68 libraries | **17 of 28** real |
@@ -34,7 +34,7 @@ It runs on your machine and needs Node.js 18 or later.
 
 What these numbers rest on:
 
-- **Most rules were tuned on the code they were scored on.** Expect less on yours. The exceptions are loops, bundle size, DOM and caching, scored on repositories kept apart, and part of N+1: 23 of 23 on five repositories never used for tuning.
+- **Most rules were tuned on the code they were scored on.** Expect less on yours. The exceptions are loops, bundle size, DOM, caching, blocking I/O and the index rule for filters, scored on repositories kept apart, and part of N+1: 23 of 23 on five repositories never used for tuning.
 - **The reading was done with AI assistants**, against written criteria. The criteria, the labels and the scripts are in the linked folders, so you can check them.
 - **They miss things.** The memory rules find 6 of the 31 leaks we knew of, and the loop rules 2 of 18. ReDoS leaves out regexes that need tens of thousands of characters to hang. A clean scan means that nothing obvious was found.
 - **Real is not the same as urgent.** A real N+1 on ten rows in an admin page can wait. How often the code runs and on how much data is something you know and the scanner doesn't.
@@ -43,9 +43,11 @@ What these numbers rest on:
 
 Since we checked the loops, a new rule runs in a default scan only if at least half of its findings are real on repositories kept apart. We write that down before we score. The loop, DOM and caching rules didn't get there, and for resource leaks it was 2 of 122, so they run only when you name them. Mostly for the same reason: the code shows what is done, but not how often, or on how much. A loop over ten toolbar buttons and a loop over ten thousand rows look alike.
 
-The older categories haven't been held to that bar. See blocking I/O and missing indexes in the table.
+Single findings can be left out too. Blocking I/O reports only the calls that a request handler leads to, and with `--category blocking-io` you get the rest.
 
-In 51 open-source applications a default scan now makes [8,818 findings](https://github.com/liangk/empirical-study/blob/main/stories/11-caching/results/default-scan.json), 96 in the typical one. 36% are blocking I/O and mostly `low`, 25% large payloads, 24% missing indexes and 13% N+1 queries.
+The older categories, N+1, payloads, memory leaks and ReDoS, were scored on the code they were tuned on, so they haven't been held to that bar.
+
+In 51 open-source applications a default scan now makes [3,858 findings](https://github.com/liangk/empirical-study/blob/main/stories/02-missing-index/results/default-scan.json), 38 in the typical one. 57% are large payloads, 29% N+1 queries, 6% missing indexes and 3% blocking I/O.
 
 ## Commands
 
@@ -106,7 +108,7 @@ Runs the original benchmarks of studies 01 to 05 on your machine. 01 and 05 need
 
 ## Rules
 
-39 rules in 11 categories. 26 of them run in a default scan. Severity is a judgement about impact if the finding is real. It says nothing about how likely that is.
+38 rules in 11 categories. 24 of them run in a default scan. Severity is a judgement about impact if the finding is real. It says nothing about how likely that is.
 
 ### N+1
 
@@ -120,14 +122,14 @@ Runs the original benchmarks of studies 01 to 05 on your machine. 01 and 05 need
 
 | Rule | Severity | Reports |
 |---|---|---|
-| `blocking-io/sync-file-operation` | low to critical | `readFileSync`, `writeFileSync` and the like |
-| `blocking-io/sync-crypto-operation` | low to high | `pbkdf2Sync`, `scryptSync`, `generateKeyPairSync`, `randomBytes` |
-| `blocking-io/sync-zlib-operation` | low to high | `gzipSync`, `inflateSync` and the like |
-| `blocking-io/sync-child-process` | low to high | `execSync`, `spawnSync` |
-| `blocking-io/sync-isolate-execution` | low to high | isolated-vm's `runSync`, `evalSync` and the like |
-| `blocking-io/sync-database-operation` | medium to critical | `querySync`, `executeSync`, `prepareSync` |
+| `blocking-io/sync-file-operation` | high, critical in a loop | `readFileSync`, `writeFileSync` and the like |
+| `blocking-io/sync-crypto-operation` | high | `pbkdf2Sync`, `scryptSync`, `generateKeyPairSync` |
+| `blocking-io/sync-zlib-operation` | high | `gzipSync`, `inflateSync` and the like |
+| `blocking-io/sync-child-process` | high | `execSync`, `spawnSync` |
+| `blocking-io/sync-isolate-execution` | high | isolated-vm's `runSync`, `evalSync` and the like |
+| `blocking-io/sync-database-operation` | critical | `querySync`, `executeSync`, `prepareSync` |
 
-`high` means that a request handler runs the call, directly or within two calls, also through an import. The finding names the handler. Almost everything else is `low`. A synchronous call at startup or in a build script is usually the right choice.
+`high` means that a request handler runs the call, directly or within two calls, also through an import. The finding names the handler. A default scan has only these. With `--category blocking-io` you also get the calls that no handler leads to, as `low` or `medium`. A synchronous call at startup or in a build script is usually the right choice. `randomBytes` is always `low`: 32 bytes take under 2 µs.
 
 **Cost:** in a request handler with 100 connections, `readFileSync` served 3.2 times fewer requests than the async version, and `execSync` 280 times fewer.
 
@@ -149,13 +151,12 @@ A missing cleanup is a leak only if something that outlives the component holds 
 | Rule | Severity | Reports |
 |---|---|---|
 | `index/missing-fk-index` | high | A foreign key that no index leads with |
-| `index/missing-filter-index` | high | A field in a query's `where` that no index leads with |
-| `index/missing-sort-index` | medium | A field in an `orderBy` that no index leads with |
-| `index/missing-composite` | medium | Several fields filtered together, with no index that leads with all of them |
+| `index/missing-filter-index` | medium | A query that has to read the whole table, because none of its conditions is on the first column of an index. One finding per missing index |
+| `index/missing-sort-index` | medium | The first rows of a sorted table, with no index in that order. Experimental: 0 of 2 real |
 
 Prisma does not index foreign keys for you. In [2,720 public schemas](https://github.com/liangk/empirical-study/tree/main/stories/02-missing-index) the typical one leaves 41% of them without an index.
 
-**On MySQL, ignore `missing-fk-index`** unless you use `relationMode = "prisma"`. InnoDB creates that index itself, and the rule doesn't check which database you use. On a table of a few hundred rows a missing index rarely matters.
+On MySQL a foreign key is only reported with `relationMode = "prisma"`, because otherwise InnoDB creates the index itself. An index that exists only in a SQL migration isn't seen. And on a table of a few hundred rows a missing index rarely matters.
 
 **Cost:** on a table of a million rows, finding the rows of one foreign key took 41 ms without an index and 0.3 ms with one. That is one table size, on one machine.
 
@@ -277,7 +278,7 @@ A finding in `results.json`:
 
 `empiricalSpeedup` is what a benchmark measured, not a prediction for your code. `confidence` is a weight we set by hand for each rule. It is not the measured share of real findings: that is in the table at the top.
 
-**The score** (0 to 100) adds up the findings, weighted by severity and `confidence`, and divides by the number of files. It is useful for one thing: seeing whether the same project moves. It is not a grade. On 51 open-source applications it runs from 80 to 100, half of them at 98 or more, and we have no evidence that a higher score means faster software.
+**The score** (0 to 100) adds up the findings, weighted by severity and `confidence`, and divides by the number of files. It is useful for one thing: seeing whether the same project moves. It is not a grade. On 51 open-source applications it runs from 86 to 100, half of them at 99 or more, and we have no evidence that a higher score means faster software.
 
 ## In CI
 
