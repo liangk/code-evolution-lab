@@ -20,12 +20,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: liangk/code-evolution-lab/packages/github-action@v1
+      - uses: liangk/code-evolution-lab/packages/github-action@v2
 ```
 
 Notes for users:
 
-- Replace `@v1` with a specific version or `@main` if you want the latest commit (less stable).
+- Replace `@v2` with a specific version or `@main` if you want the latest commit (less stable).
 - No npm install is needed; the action bundles the CLI.
 - `github-token` defaults to the job's `GITHUB_TOKEN`; you only need to set it to use a different token. The workflow needs `pull-requests: write` for the comment.
 - On pull requests from forks the token is read-only: the scan and the fail check still run, the comment is skipped with a warning.
@@ -36,7 +36,7 @@ Notes for users:
 
 On every pull request, this action:
 
-1. **Scans** your codebase for 39 empirically-validated anti-patterns across all 11 detector categories
+1. **Scans** your codebase with the 26 rules that run by default, in seven categories. Four more categories are experimental and need the CLI
 2. **Filters** to only report issues in files changed by the PR
 3. **Compares** against your baseline (if `.codeevolution/baseline.json` exists)
 4. **Comments** on the PR with actionable diagnostics and empirical evidence
@@ -111,7 +111,7 @@ The action looks for `.codeevolution/baseline.json` at the repo root first, then
 ### Fail only on high+ severity
 
 ```yaml
-- uses: liangk/code-evolution-lab/packages/github-action@v1
+- uses: liangk/code-evolution-lab/packages/github-action@v2
   with:
     fail-on: high
     severity: medium
@@ -120,7 +120,7 @@ The action looks for `.codeevolution/baseline.json` at the repo root first, then
 ### Scan specific directory
 
 ```yaml
-- uses: liangk/code-evolution-lab/packages/github-action@v1
+- uses: liangk/code-evolution-lab/packages/github-action@v2
   with:
     path: src
 ```
@@ -128,7 +128,7 @@ The action looks for `.codeevolution/baseline.json` at the repo root first, then
 ### No PR comment (check only)
 
 ```yaml
-- uses: liangk/code-evolution-lab/packages/github-action@v1
+- uses: liangk/code-evolution-lab/packages/github-action@v2
   with:
     comment: 'false'
 ```

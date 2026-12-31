@@ -99,7 +99,7 @@ const server = createServer((req, res) => {
 // Fixture repos
 // ---------------------------------------------------------------------------
 const ALL_FIXTURES = readdirSync(FIXTURES);
-const CRITICAL_FILES = ['dom.js', 'memory.tsx', 'redos.js'];
+const CRITICAL_FILES = ['memory.tsx', 'redos.js'];
 
 /** layout: { 'rel/path': 'fixture-name' | { content } } */
 function makeRepo(layout) {
@@ -231,13 +231,13 @@ test('B1', 'Clean repo: passes, sets outputs, writes report files', 'must-fix', 
   return `issues-found=0, score=${r.outputs['confidence-score']}`;
 });
 
-test('B2', 'Every default category fires through the bundled action; experimental resource does not', 'must-fix', async () => {
+test('B2', 'Every default category fires through the bundled action; experimental ones do not', 'must-fix', async () => {
   const repo = makeRepo(fullRepo());
   const r = await runAction({ repo, inputs: { comment: 'false', 'fail-on': 'none', severity: 'low' } });
   const json = JSON.parse(readFileSync(join(repo, '.codeevolution/results.json'), 'utf-8'));
   const cats = Object.entries(json.summary.byCategory).filter(([, n]) => n > 0).map(([c]) => c).sort();
-  // The resource rules are experimental since 1.6.0: off in a default scan.
-  const expected = ['blocking-io', 'bundle', 'caching', 'dom', 'index', 'loop', 'memory', 'n1', 'payload', 'redos'];
+  // resource (since 1.6.0) and loop, dom and caching (since 2.0.0) are experimental: off in a default scan.
+  const expected = ['blocking-io', 'bundle', 'index', 'memory', 'n1', 'payload', 'redos'];
   expect(cats.join() === expected.join(), `got ${cats.join(', ')}; expected ${expected.join(', ')}`);
   return `${cats.length} categories, ${r.outputs['issues-found']} issues`;
 });
@@ -291,7 +291,7 @@ test('B9', 'Non-existent path fails with a clear error', 'should-fix', async () 
 });
 
 test('B10', 'node_modules is not scanned', 'must-fix', async () => {
-  const r = await runAction({ repo: makeRepo({ 'src/clean.js': 'clean.js', 'node_modules/pkg/dom.js': 'dom.js' }), inputs: { comment: 'false' } });
+  const r = await runAction({ repo: makeRepo({ 'src/clean.js': 'clean.js', 'node_modules/pkg/redos.js': 'redos.js' }), inputs: { comment: 'false' } });
   expect(r.exitCode === 0 && r.outputs['issues-found'] === '0', `issues-found=${r.outputs['issues-found']}`);
   return 'ignored';
 });
@@ -308,16 +308,16 @@ test('C1', 'PR touching only clean files passes even if repo has criticals elsew
 });
 
 test('C2', 'PR touching a critical file fails and the comment lists it', 'must-fix', async () => {
-  mock.changedFiles = ['dom.js'];
+  mock.changedFiles = ['redos.js'];
   const r = await runAction({ repo: makeRepo(fullRepo()), event: 'pull_request', token: 'ghs_test' });
   expect(r.exitCode === 1, `exit ${r.exitCode}`);
-  expect(r.comments[0]?.includes('dom.js'), 'comment does not mention dom.js');
-  expect(!/blocking-io|redos\.js|memory\.tsx/.test(r.comments[0]), 'comment leaks issues from unchanged files');
-  return 'exit 1, comment scoped to dom.js';
+  expect(r.comments[0]?.includes('redos.js'), 'comment does not mention redos.js');
+  expect(!/blocking-io|payload\.js|memory\.tsx/.test(r.comments[0]), 'comment leaks issues from unchanged files');
+  return 'exit 1, comment scoped to redos.js';
 });
 
 test('C3', 'Comment summary table agrees with itemised issues', 'should-fix', async () => {
-  mock.changedFiles = ['dom.js', 'redos.js'];
+  mock.changedFiles = ['memory.tsx', 'redos.js'];
   const r = await runAction({ repo: makeRepo(fullRepo()), event: 'pull_request', token: 'ghs_test', inputs: { 'fail-on': 'none' } });
   const c = r.comments[0] ?? '';
   const table = [...c.matchAll(/^\| (\w[\w-]*) \| (\d+) \|$/gm)].reduce((s, m) => s + Number(m[2]), 0);
@@ -337,17 +337,17 @@ test('C4', 'PR run uses the default token when github-token is omitted', 'must-f
 });
 
 test('C5', 'Changed-file list is fully paginated (PR with >100 files)', 'should-fix', async () => {
-  mock.changedFiles = [...Array.from({ length: 120 }, (_, i) => `docs/f${i}.md`), 'dom.js'];
+  mock.changedFiles = [...Array.from({ length: 120 }, (_, i) => `docs/f${i}.md`), 'redos.js'];
   const r = await runAction({ repo: makeRepo(fullRepo()), event: 'pull_request', token: 'ghs_test', inputs: { comment: 'false' } });
   const pages = r.requests.filter(q => q.path.endsWith('/files')).length;
-  expect(r.exitCode === 1, `dom.js is file #121; only ${pages} page(s) fetched so it was dropped and the PR passed`);
+  expect(r.exitCode === 1, `redos.js is file #121; only ${pages} page(s) fetched so it was dropped and the PR passed`);
   return `${pages} pages fetched`;
 });
 
 test('C6', 'path: input still matches PR changed files (repo-root paths)', 'must-fix', async () => {
-  mock.changedFiles = ['src/dom.js'];
+  mock.changedFiles = ['src/redos.js'];
   const r = await runAction({ repo: makeRepo(fullRepo('src/')), event: 'pull_request', token: 'ghs_test', inputs: { path: 'src', comment: 'false' } });
-  expect(r.exitCode === 1, `critical in src/dom.js not caught (exit ${r.exitCode}); issue paths are relative to path:, PR paths to repo root`);
+  expect(r.exitCode === 1, `critical in src/redos.js not caught (exit ${r.exitCode}); issue paths are relative to path:, PR paths to repo root`);
   return 'caught';
 });
 
@@ -371,7 +371,7 @@ test('C8', 'Re-runs update one comment instead of stacking new ones', 'should-fi
 });
 
 test('C9', 'comment=false posts nothing', 'must-fix', async () => {
-  mock.changedFiles = ['dom.js'];
+  mock.changedFiles = ['redos.js'];
   const r = await runAction({ repo: makeRepo(fullRepo()), event: 'pull_request', token: 'ghs_test', inputs: { comment: 'false' } });
   expect(r.comments.length === 0, `${r.comments.length} comments`);
   return '0 comments';
@@ -401,12 +401,12 @@ async function makeBaseline(repoLayout, path = '.') {
 }
 
 test('D1', 'Baseline present: new/resolved outputs set', 'must-fix', async () => {
-  const base = fullRepo(); delete base['dom.js'];
+  const base = fullRepo(); delete base['redos.js'];
   const baseline = await makeBaseline(base);
   const repo = makeRepo({ ...fullRepo(), '.codeevolution/baseline.json': { content: baseline } });
   const r = await runAction({ repo, inputs: { comment: 'false', 'fail-on': 'none' } });
   expect(r.outputs['new-issues'] !== undefined, `new-issues not set; stderr: ${r.stderr.slice(0, 200)} ${r.errors.join(' | ')}`);
-  expect(Number(r.outputs['new-issues']) === 3, `new-issues=${r.outputs['new-issues']} (dom.js adds 3)`);
+  expect(Number(r.outputs['new-issues']) === 1, `new-issues=${r.outputs['new-issues']} (redos.js adds 1)`);
   return `new=${r.outputs['new-issues']}, resolved=${r.outputs['resolved-issues']}`;
 });
 
@@ -417,9 +417,9 @@ test('D2', 'Baseline absent: new/resolved outputs default to 0 (not unset)', 'mi
 });
 
 test('D3', 'PR comment shows New/Resolved table when baseline exists', 'should-fix', async () => {
-  const base = fullRepo(); delete base['dom.js'];
+  const base = fullRepo(); delete base['redos.js'];
   const baseline = await makeBaseline(base);
-  mock.changedFiles = ['dom.js'];
+  mock.changedFiles = ['redos.js'];
   const repo = makeRepo({ ...fullRepo(), '.codeevolution/baseline.json': { content: baseline } });
   const r = await runAction({ repo, event: 'pull_request', token: 'ghs_test', inputs: { 'fail-on': 'none' } });
   const c = r.comments[0] ?? '';
@@ -428,11 +428,11 @@ test('D3', 'PR comment shows New/Resolved table when baseline exists', 'should-f
 });
 
 test('D4', 'Root baseline is found when path: is a subdirectory', 'should-fix', async () => {
-  const base = fullRepo('src/'); delete base['src/dom.js'];
+  const base = fullRepo('src/'); delete base['src/redos.js'];
   const baseline = await makeBaseline(base, 'src');
   const repo = makeRepo({ ...fullRepo('src/'), '.codeevolution/baseline.json': { content: baseline } });
   const r = await runAction({ repo, inputs: { comment: 'false', 'fail-on': 'none', path: 'src' } });
-  expect(r.outputs['new-issues'] === '3', `new-issues=${r.outputs['new-issues']}; root baseline (CLI default location) not used or hashes mismatched`);
+  expect(r.outputs['new-issues'] === '1', `new-issues=${r.outputs['new-issues']}; root baseline (CLI default location) not used or hashes mismatched`);
   return `found, new=${r.outputs['new-issues']}`;
 });
 
