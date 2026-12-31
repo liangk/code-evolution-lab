@@ -4,11 +4,8 @@ import { blockingIoRules } from '../rules/blocking-io-rules';
 import { memoryRules } from '../rules/memory-rules';
 import { loopRules } from '../rules/loop-rules';
 import { resourceRules } from '../rules/resource-rules';
-import { bundleRules } from '../rules/bundle-rules';
-import { domRules } from '../rules/dom-rules';
 import { payloadRules } from '../rules/payload-rules';
 import { redosRules } from '../rules/redos-rules';
-import { cachingRules } from '../rules/caching-rules';
 
 function parse(code: string) {
   return parser.parse(code, {
@@ -217,55 +214,6 @@ describe('resource rules', () => {
   });
 });
 
-describe('bundle rules', () => {
-  it('flags a heavy package import', () => {
-    const code = `import moment from 'moment';`;
-    const issues = detectAll(bundleRules, code);
-    expect(issues.some(i => i.rule === 'bundle/heavy-package-import')).toBe(true);
-  });
-
-  it('flags a namespace import of a tree-shakable package', () => {
-    const code = `import * as _ from 'lodash';`;
-    const issues = detectAll(bundleRules, code);
-    expect(issues.some(i => i.rule === 'bundle/namespace-import')).toBe(true);
-  });
-});
-
-describe('dom rules', () => {
-  it('flags innerHTML assigned from a nested user-input property (req.body.bio)', () => {
-    // Regression test: looksLikeUserInput() originally only checked one
-    // MemberExpression level deep (req.body) and missed req.body.bio.
-    const code = `function f(req, el) { el.innerHTML = \`<div>\${req.body.bio}</div>\`; }`;
-    const issues = detectAll(domRules, code);
-    expect(issues.some(i => i.rule === 'dom/innerhtml-user-input')).toBe(true);
-  });
-
-  it('flags DOM manipulation inside a loop', () => {
-    const code = `
-      function f(items, list) {
-        for (const item of items) {
-          const li = document.createElement('li');
-          list.appendChild(li);
-        }
-      }
-    `;
-    const issues = detectAll(domRules, code);
-    expect(issues.some(i => i.rule === 'dom/manipulation-in-loop')).toBe(true);
-  });
-
-  it('flags document.write()', () => {
-    const code = `document.write('<h1>hi</h1>');`;
-    const issues = detectAll(domRules, code);
-    expect(issues.some(i => i.rule === 'dom/document-write')).toBe(true);
-  });
-
-  it('does not flag innerHTML assigned from a static string', () => {
-    const code = `function f(el) { el.innerHTML = '<div>static</div>'; }`;
-    const issues = detectAll(domRules, code);
-    expect(issues.some(i => i.rule === 'dom/innerhtml-user-input')).toBe(false);
-  });
-});
-
 describe('payload rules', () => {
   it('flags an unbounded findMany with no select or limit', () => {
     const code = `async function f() { const users = await db.user.findMany(); return users; }`;
@@ -297,13 +245,5 @@ describe('redos rules', () => {
     const code = `const r = /^\\d+$/; r.test(someLocalVar);`;
     const issues = detectAll(redosRules, code);
     expect(issues).toEqual([]);
-  });
-});
-
-describe('caching rules', () => {
-  it('flags the same expensive call repeated in one function', () => {
-    const code = `function f() { const a = fetch('/api/config'); const b = fetch('/api/config'); }`;
-    const issues = detectAll(cachingRules, code);
-    expect(issues.some(i => i.rule === 'caching/repeated-expensive-call')).toBe(true);
   });
 });

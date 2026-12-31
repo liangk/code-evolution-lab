@@ -66,6 +66,9 @@ const VERSION = (__nccwpck_require__(3361)/* .version */ .rE);
 // whose filePatterns list `*.cjs` read it: the blocking-io rules so far.
 const JS_EXTENSIONS = new Set(['.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs']);
 const PRISMA_FILES = new Set(['schema.prisma']);
+// Read by the bundle rules, to know which code belongs to which application. Not a file with code
+// in it, so it is not counted as scanned.
+const PACKAGE_FILE = 'package.json';
 const SKIP_DIRS = new Set([
     'node_modules', '.git', 'dist', '.next', '.nuxt', 'build', 'coverage', '__pycache__',
     '__tests__', '__mocks__', 'e2e', '.turbo',
@@ -161,7 +164,7 @@ function collectFiles(dir, exclude = []) {
             if (TEST_FILE.test(entry))
                 continue;
             const ext = (0, path_1.extname)(entry);
-            if (JS_EXTENSIONS.has(ext) || PRISMA_FILES.has(entry)) {
+            if (JS_EXTENSIONS.has(ext) || PRISMA_FILES.has(entry) || entry === PACKAGE_FILE) {
                 files.push(full);
             }
         }
@@ -197,7 +200,7 @@ function analyzeFile(filePath, targetRoot, rules, keepRuleIds = new Set()) {
         return [];
     }
     const relPath = (0, path_1.relative)(targetRoot, filePath).replace(/\\/g, '/');
-    const needsAst = applicable.some(r => r.needsAst);
+    const needsAst = fileName !== PACKAGE_FILE && applicable.some(r => r.needsAst);
     const ast = needsAst ? tryParseAst(content) : null;
     // Several RuleDefinitions commonly share one detect() function — one AST
     // traversal that emits every issue for its whole rule family in a single
@@ -241,9 +244,8 @@ function analyzeFile(filePath, targetRoot, rules, keepRuleIds = new Set()) {
  * no warning, just zero findings.
  */
 function schemaFirst(a, b) {
-    const aSchema = a.endsWith('.prisma') ? 0 : 1;
-    const bSchema = b.endsWith('.prisma') ? 0 : 1;
-    return aSchema - bSchema || a.localeCompare(b);
+    const first = (f) => (f.endsWith('.prisma') || (0, path_1.basename)(f) === PACKAGE_FILE ? 0 : 1);
+    return first(a) - first(b) || a.localeCompare(b);
 }
 function analyzeDirectory(options, registry) {
     const { targetPath, includePaths, minSeverity, categories, rules: ruleFilter, exclude, includeExperimental } = options;
@@ -268,7 +270,7 @@ function analyzeDirectory(options, registry) {
     // A .cjs file no active rule reads is left out entirely, so it does not
     // change the file count (and the score) of a scan that has no use for it.
     const files = [...new Set(roots.flatMap(root => collectFiles(root, exclude)))]
-        .filter(f => (0, path_1.extname)(f) !== '.cjs' || rulesForFile((0, path_1.basename)(f), activeRules).length > 0)
+        .filter(f => ((0, path_1.extname)(f) !== '.cjs' && (0, path_1.basename)(f) !== PACKAGE_FILE) || rulesForFile((0, path_1.basename)(f), activeRules).length > 0)
         .sort(schemaFirst);
     let allIssues = [];
     // Families with a finalize() hook: every rule id sharing that hook, whether
@@ -310,7 +312,7 @@ function analyzeDirectory(options, registry) {
             return sevDiff;
         return a.file.localeCompare(b.file) || a.line - b.line;
     });
-    const summary = buildSummary(files.length, filtered);
+    const summary = buildSummary(files.filter(f => (0, path_1.basename)(f) !== PACKAGE_FILE).length, filtered);
     // Denominators from the rules that ran. Collected after the scan, since a
     // rule can only say how much it examined once it has examined it.
     const metrics = {};
@@ -1712,106 +1714,590 @@ exports.blockingIoRules = [
 
 /***/ }),
 
-/***/ 4581:
+/***/ 280:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
 
 /**
- * Bundle size rules — derived from Study 07 (bundle-size-detector.ts)
+ * What the bundle rules know about a project: which files run in a browser, which package.json
+ * each belongs to, and every place that imports a library worth reporting.
  *
- * Detects 2 anti-patterns using Babel AST traversal:
- *   bundle/heavy-package-import — importing a known-heavy package (moment, lodash, etc.)
- *   bundle/namespace-import     — `import * as` on a tree-shakable package defeats tree-shaking
+ * The first version of these rules reported every import line that named one of 15 packages. On 51
+ * applications that was 16,715 findings. Half were not in an application with a browser bundle, others
+ * were types, or `lodash/debounce`, which is the fix. And a bundler includes a library once, however
+ * many files import it (empirical-study/stories/09-bundle-size). So the question is asked once per
+ * library and application, after all files have been read.
  */
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.bundleRules = void 0;
+exports.BundleModel = exports.baseOf = exports.WHOLE = void 0;
+exports.iconSetSize = iconSetSize;
 const traverse_1 = __importDefault(__nccwpck_require__(8254));
-const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
-const HEAVY_PACKAGES = {
-    moment: { size: '~300KB', alternative: 'date-fns or dayjs (~2-7KB)' },
-    lodash: { size: '~70KB', alternative: 'lodash-es with tree-shaking or native methods' },
-    underscore: { size: '~25KB', alternative: 'native ES6+ methods' },
-    jquery: { size: '~90KB', alternative: 'native DOM APIs' },
-    axios: { size: '~15KB', alternative: 'native fetch API' },
-    bluebird: { size: '~80KB', alternative: 'native Promises' },
-    request: { size: '~50KB', alternative: 'node-fetch or native fetch' },
-    uuid: { size: '~12KB', alternative: 'crypto.randomUUID()' },
-    validator: { size: '~50KB', alternative: 'import specific validators only' },
-    chalk: { size: '~20KB', alternative: 'picocolors (~2KB)' },
-    inquirer: { size: '~100KB', alternative: 'prompts (~20KB)' },
-    rxjs: { size: '~150KB', alternative: 'import specific operators only' },
-    'core-js': { size: '~200KB', alternative: 'target modern browsers or use specific polyfills' },
-    numeral: { size: '~30KB', alternative: 'Intl.NumberFormat' },
-    'crypto-js': { size: '~100KB', alternative: 'Web Crypto API' },
+const path_1 = __nccwpck_require__(6928);
+const root = (name) => (s) => s.source === name;
+// babel-plugin-lodash handles lodash-es as well. The WordPress ones leave lodash out: the page already has it.
+const LODASH_PLUGINS = /^(babel-plugin-lodash|lodash-webpack-plugin|babel-plugin-transform-imports|babel-plugin-import|@wordpress\/(scripts|dependency-extraction-webpack-plugin))$/;
+/** Libraries whose main entry a bundler cannot cut down, and that also offer the parts one by one. */
+exports.WHOLE = {
+    lodash: {
+        kb: 27, most: 40,
+        // Next.js rewrites `import { x } from 'lodash'` to `lodash/x` by itself, since 13.4.9. And some
+        // projects install lodash-es under the name lodash. Then only the default import brings everything.
+        entry: (s, app) => s.source === 'lodash' && (s.form !== 'named' || !(app.plugins.has('next') || app.lodashIsEs)),
+        plugins: LODASH_PLUGINS,
+        fix: (m) => `\`import { ${m.slice(0, 3).join(', ')} } from 'lodash-es'\`, or \`import ${m[0]} from 'lodash/${m[0]}'\` if other files do that already`,
+    },
+    'lodash-es': {
+        // Named imports and `import * as _` are cut down. The default export is one object with everything.
+        kb: 34, entry: (s) => s.source === 'lodash-es' && s.form === 'default', most: 80, plugins: LODASH_PLUGINS,
+        fix: (m) => `\`import { ${m.slice(0, 3).join(', ')} } from 'lodash-es'\``,
+    },
+    validator: {
+        // Before version 13 it is 12 to 19 KB, and there is less than 10 to save.
+        kb: 44, entry: (s, app) => s.source === 'validator' && !app.oldValidator, most: 40,
+        fix: (m) => `\`import ${m[0]} from 'validator/es/lib/${m[0]}'\``,
+    },
+    'crypto-js': {
+        kb: 27, entry: root('crypto-js'), most: 10,
+        // enc, mode, pad and lib are objects: crypto-js/enc-utf8, crypto-js/mode-ecb, crypto-js/core.
+        fix: (m) => { const x = m.find((n) => !/^(enc|mode|pad|lib)$/.test(n)); return x ? `\`import ${x} from 'crypto-js/${x.toLowerCase()}'\`` : "`import CryptoJS from 'crypto-js/core'` with `crypto-js/mode-ecb`, `crypto-js/enc-utf8` and the like"; },
+    },
+    '@uiw/codemirror-extensions-langs': {
+        kb: 525, entry: root('@uiw/codemirror-extensions-langs'), most: 40,
+        fix: () => "the package of each language, `import { json } from '@codemirror/lang-json'`",
+    },
 };
-const TREESHAKABLE_PACKAGES = ['lodash', 'rxjs', 'date-fns', '@material-ui', '@mui', 'antd'];
-function snippetAt(code, line) {
-    return (code.split('\n')[line - 1] ?? '').trim().slice(0, 120);
+/** The sets in react-icons, gzipped KB. */
+const REACT_ICONS = {
+    ai: 195, bi: 208, bs: 298, cg: 99, ci: 61, di: 179, fa: 426, fa6: 484, fc: 62, fi: 14, gi: 2747, go: 42,
+    gr: 157, hi: 29, hi2: 108, im: 81, io: 143, io5: 201, lia: 560, lu: 77, md: 427, pi: 1197, ri: 430, rx: 118,
+    si: 1944, sl: 74, tb: 348, tfi: 63, ti: 72, vsc: 125, wi: 92,
+};
+/**
+ * Icon sets: imported one by one they are cut down, but looked up by name the bundler has to keep them
+ * all. Gzipped KB of the whole set, measured like the libraries above.
+ */
+const ICON_SETS = {
+    '@phosphor-icons/react': 1127, '@mui/icons-material': 801, '@tabler/icons-react': 538, '@material-ui/icons': 407,
+    '@ant-design/icons': 213, 'lucide-react': 168,
+    'lucide-vue-next': 162, '@radix-ui/react-icons': 99,
+};
+const NAMES = [...Object.keys(exports.WHOLE), ...Object.keys(ICON_SETS), 'react-icons', '@heroicons/react'];
+const baseOf = (s) => (s.startsWith('@') ? s.split('/').slice(0, 2).join('/') : s.split('/')[0]);
+exports.baseOf = baseOf;
+function iconSetSize(source) {
+    if (source.startsWith('react-icons/'))
+        return REACT_ICONS[source.slice(12)];
+    return source.startsWith('@heroicons/react/') ? 40 : ICON_SETS[source];
 }
-function detectBundleIssues(filePath, content, ast) {
-    if (!ast)
-        return [];
-    const issues = [];
+class BundleModel {
+    constructor() {
+        this.files = new Map();
+        this.packages = new Map();
+        this.sites = [];
+        /** Config files that already rewrite lodash imports, by directory. */
+        this.rewrites = new Set();
+        this.importers = null;
+        this.names = null;
+    }
+    clear() { this.files.clear(); this.packages.clear(); this.sites = []; this.rewrites.clear(); this.importers = null; this.names = null; }
+    addPackage(file, content) {
+        let j;
+        try {
+            j = JSON.parse(content);
+        }
+        catch {
+            return;
+        }
+        if (!j || typeof j !== 'object')
+            return;
+        const names = (o) => Object.keys(o && typeof o === 'object' ? o : {});
+        const dir = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '';
+        const version = (d) => String(j.dependencies?.[d] ?? j.devDependencies?.[d] ?? '');
+        const deps = [...names(j.dependencies), ...names(j.devDependencies), ...names(j.peerDependencies)];
+        this.packages.set(dir, { dir, name: typeof j.name === 'string' ? j.name : '', deps: new Set(deps), ui: deps.some((d) => UI_PACKAGE.test(d)) && !deps.some((d) => NATIVE_PACKAGE.test(d)),
+            lodashIsEs: /^npm:lodash-es\b/.test(version('lodash')), oldValidator: /^[\^~]?\d\b|^[\^~]?1[0-2]\b/.test(version('validator')) });
+    }
+    addFile(file, content, ast) {
+        if (CONFIG_FILE.test(file)) {
+            if (!/rc\.[cm]?[jt]s$|eslint/.test(file) && REWRITES_LODASH.test(content))
+                this.rewrites.add(file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '');
+            return;
+        }
+        const facts = { browser: /\.[jt]sx$/.test(file), server: SERVER_PATH.test(file), links: [], globals: BROWSER_GLOBAL.test(content) || (/\bfrom ['"]react['"]/.test(content) && /<\/|\/>/.test(content)) };
+        this.files.set(file, facts);
+        if (ast.program.directives?.some((d) => d.value?.value === 'use server'))
+            facts.server = true;
+        const values = /\.[cm]?tsx?$/.test(file) ? valueNames(ast.program) : null;
+        for (const node of ast.program.body) {
+            if (node.type === 'ImportDeclaration' && node.importKind !== 'type' && SERVER_MODULE.test(node.source.value))
+                facts.server = true;
+            // TypeScript drops an import whose names are only used as types.
+            if (values && node.type === 'ImportDeclaration' && node.specifiers.length > 0 && !node.specifiers.some((x) => x.importKind !== 'type' && values.has(x.local.name)))
+                continue;
+            const source = node.source?.value ?? (node.type === 'TSImportEqualsDeclaration' ? node.moduleReference?.expression?.value : undefined);
+            if (typeof source === 'string') {
+                if (node.importKind === 'type' || node.exportKind === 'type')
+                    continue;
+                this.note(facts, source);
+            }
+            else if (node.type === 'VariableDeclaration') {
+                for (const d of node.declarations) {
+                    const s = requiredFrom(d.init);
+                    if (s)
+                        this.note(facts, s);
+                }
+            }
+        }
+        // `lazy(() => import('./Page'))` links the files too.
+        for (const m of content.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)/g))
+            this.note(facts, m[1]);
+        if (!facts.server && NAMES.some((n) => content.includes(n)))
+            this.sites.push(...sitesIn(file, content, ast));
+    }
+    note(facts, source) {
+        if (SERVER_MODULE.test(source))
+            facts.server = true;
+        else if (BROWSER_MODULE.test(source))
+            facts.browser = true;
+        else if (/^[./@~#]|^(src|app|components|lib|utils|shared)\//.test(source) || this.isLocalName(source))
+            facts.links.push(source);
+    }
+    // package.json files are read first, so workspace names are known.
+    isLocalName(source) { return this.byName().has((0, exports.baseOf)(source)); }
+    byName() {
+        if (!this.names || this.names.size === 0)
+            this.names = new Map([...this.packages.values()].filter((p) => p.name).map((p) => [p.name, p]));
+        return this.names;
+    }
+    packageOf(file) {
+        for (let d = file;;) {
+            const cut = d.lastIndexOf('/');
+            d = cut === -1 ? '' : d.slice(0, cut);
+            const p = this.packages.get(d);
+            if (p)
+                return p;
+            if (d === '')
+                return undefined;
+        }
+    }
+    find(base) {
+        const clean = path_1.posix.normalize(base).replace(/\.(js|jsx|mjs)$/, '').replace(/^\.\//, '');
+        for (const ext of ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx', '/index.js', '/index.jsx', '/src/index.ts', '/src/index.tsx', '/src/index.js'])
+            if (this.files.has(clean + ext))
+                return clean + ext;
+        return null;
+    }
+    resolve(from, source) {
+        if (source.startsWith('.'))
+            return this.find(path_1.posix.join(path_1.posix.dirname(from), source));
+        const local = this.byName().get((0, exports.baseOf)(source));
+        if (local) {
+            const rest = source.slice((0, exports.baseOf)(source).length + 1);
+            return this.find(path_1.posix.join(local.dir, rest)) ?? this.find(path_1.posix.join(local.dir, 'src', rest));
+        }
+        const dir = this.packageOf(from)?.dir ?? '';
+        const bare = source.replace(/^[@~#][\w-]*\//, '');
+        for (const base of ['', 'src', 'app', 'frontend', 'client'])
+            for (const s of bare === source ? [source] : [bare, source.slice(1)]) {
+                const f = this.find(path_1.posix.join(dir, base, s));
+                if (f)
+                    return f;
+            }
+        return null;
+    }
+    // The scanner does not read .vue, .svelte or .hbs files, so in such a package nothing would seem to be imported.
+    isUnreadUi(file) {
+        const deps = this.packageOf(file)?.deps;
+        return !!deps && ['vue', 'svelte', 'nuxt', 'ember-source', '@angular/core', '@sveltejs/kit', '@sveltejs/vite-plugin-svelte'].some((d) => deps.has(d)) && !['express', 'fastify', '@nestjs/core', 'koa'].some((d) => deps.has(d));
+    }
+    /** The file runs in a browser, or something in these packages that does imports it, however far away. */
+    reachesBrowser(file, parts) {
+        if (!this.importers) {
+            this.importers = new Map();
+            for (const [f, facts] of this.files)
+                for (const s of facts.links) {
+                    const target = this.resolve(f, s);
+                    if (target && target !== f)
+                        (this.importers.get(target) ?? this.importers.set(target, []).get(target)).push(f);
+                }
+        }
+        const seen = new Set([file]);
+        const todo = [file];
+        while (todo.length) {
+            const f = todo.pop();
+            const facts = this.files.get(f);
+            if (!facts || facts.server)
+                continue;
+            if (facts.browser || (facts.globals && (this.packages.size === 0 || this.packageOf(f)?.ui)) || this.isUnreadUi(f))
+                return true;
+            for (const i of this.importers.get(f) ?? []) {
+                if (seen.has(i))
+                    continue;
+                seen.add(i);
+                const p = parts && this.packageOf(i);
+                if (!parts || (p && parts.has(p)))
+                    todo.push(i);
+            }
+        }
+        return false;
+    }
+    /**
+     * The import sites that ship, grouped by application: a package.json with a browser framework in it,
+     * together with the packages of the same repository it depends on. A package that is part of another
+     * group is not one itself. A published component library that nothing here depends on is, since the
+     * applications that use it get the whole library with it.
+     */
+    applications() {
+        const shipped = this.sites.filter((s) => this.reachesBrowser(s.file));
+        if (shipped.length === 0)
+            return [];
+        if (this.packages.size === 0)
+            return [{ dir: '', sites: shipped, plugins: new Set(), rewritesLodash: this.rewrites.size > 0, lodashIsEs: false, oldValidator: false }];
+        const names = this.byName();
+        const partsOf = new Map();
+        for (const p of this.packages.values()) {
+            if (!p.ui)
+                continue;
+            const parts = new Set([p]);
+            const todo = [p];
+            while (todo.length)
+                for (const d of todo.pop().deps) {
+                    const w = names.get(d);
+                    if (w && !parts.has(w)) {
+                        parts.add(w);
+                        todo.push(w);
+                    }
+                }
+            partsOf.set(p, parts);
+        }
+        const owner = new Map(shipped.map((s) => [s, this.packageOf(s.file)]));
+        const groups = [];
+        for (const [p, parts] of partsOf) {
+            if ([...partsOf].some(([other, its]) => other !== p && its.has(p) && !parts.has(other)))
+                continue;
+            const sites = shipped.filter((s) => { const o = owner.get(s); return !!o && parts.has(o) && this.reachesBrowser(s.file, parts); });
+            if (sites.length === 0)
+                continue;
+            const plugins = new Set([...parts].flatMap((x) => [...x.deps]));
+            // The build is often set up in a package.json further up: the root, or superset-frontend/.
+            for (const q of this.packages.values())
+                if (q.dir === '' || p.dir.startsWith(`${q.dir}/`))
+                    q.deps.forEach((d) => plugins.add(d));
+            groups.push({ dir: p.dir, sites, plugins, rewritesLodash: [...this.rewrites].some((r) => r === p.dir || r.startsWith(`${p.dir}/`) || (r === '' && p.dir === '')),
+                lodashIsEs: [...parts].some((x) => x.lodashIsEs), oldValidator: [...parts].some((x) => x.oldValidator) });
+        }
+        return groups.sort((a, b) => b.sites.length - a.sites.length || a.dir.localeCompare(b.dir));
+    }
+}
+exports.BundleModel = BundleModel;
+// ---------------------------------------------------------------------------
+// Where code runs
+// ---------------------------------------------------------------------------
+const CONFIG_FILE = /(^|\/)(\.[\w-]+rc|\.?[\w-]+\.config(\.\w+)*|webpack[\w.-]*|vite[\w.-]*|rspack[\w.-]*|craco[\w.-]*|\.babelrc|babel[\w.-]*|gulpfile|gruntfile|gatsby-(node|config))\.[cm]?[jt]s$/i;
+// alias or externals: { lodash: ... }, modularizeImports: { lodash: { ... } }, libraryName: 'lodash', find: 'lodash'.
+const REWRITES_LODASH = /['"]?\blodash['"]?\s*:\s*['"{[]|libraryName:\s*['"]lodash['"]|find:\s*['"/^]+lodash|babel-plugin-lodash|lodash-webpack-plugin/;
+const SERVER_PATH = /(^|\/)(servers?|backend|cli|electron|main-process|emails|email-templates|netlify|lambdas?)\/|(^|\/)pages\/api\/|(^|\/)route\.[jt]s$|\.server\.[jt]sx?$|(^|\/)(middleware|instrumentation|proxy)\.[jt]s$/i;
+const SERVER_MODULE = /^node:|^(fs|fs\/promises|child_process|http|https|net|tls|dns|os|cluster|worker_threads|readline|v8|vm|async_hooks|server-only|express|fastify|koa|next\/server|next\/headers|typeorm|sequelize|knex|pg|mysql2?|mongoose|mongodb|ioredis|redis|nodemailer|bullmq|electron|vscode|commander|yargs|inquirer|dotenv|fs-extra|glob|react-dom\/server)$|^@nestjs\/|^@prisma\/client|^drizzle-orm|^@react-email\/|^react-native$|^@react-native/;
+const BROWSER_MODULE = /^(react-dom|react-dom\/client|vue|svelte|preact|solid-js|jquery|backbone|lit|@angular\/(core|common|platform-browser)|react-router(-dom)?|vue-router|vuex|pinia|react-redux|@ember\/.+|ember-\w.*|@emotion\/.+|styled-components|mobx-react(-lite)?|next\/(link|image|router|navigation|dynamic))$/;
+const BROWSER_GLOBAL = /\b(document\.(getElementById|querySelector|createElement|addEventListener|body|cookie)|window\.(addEventListener|location|localStorage|open|innerWidth)|localStorage\.|sessionStorage\.)/;
+const UI_PACKAGE = /^(react|react-dom|next|vue|nuxt|@angular\/core|svelte|preact|solid-js|lit|jquery|backbone|ember-source|mithril|inferno|alpinejs|knockout|angular)$|^@sveltejs\/|^@vitejs\/plugin-(react|vue)/;
+const NATIVE_PACKAGE = /^(react-native|expo|nativescript|@nativescript\/core)$/;
+// ---------------------------------------------------------------------------
+// Import sites
+// ---------------------------------------------------------------------------
+/** Every name a TypeScript file uses outside of types. */
+function valueNames(program) {
+    const names = new Set();
+    const visit = (node) => {
+        if (!node || typeof node.type !== 'string')
+            return;
+        if (node.type === 'ImportDeclaration')
+            return;
+        if (node.type.startsWith('TS') && !/^TS(AsExpression|NonNullExpression|SatisfiesExpression|TypeAssertion|InstantiationExpression|EnumDeclaration|EnumBody|EnumMember|ModuleDeclaration|ModuleBlock|ParameterProperty|ExportAssignment|ImportEqualsDeclaration)$/.test(node.type))
+            return;
+        if (node.type === 'Identifier' || node.type === 'JSXIdentifier')
+            names.add(node.name);
+        for (const key in node) {
+            if (key === 'loc' || key === 'leadingComments' || key === 'trailingComments' || key === 'innerComments' || key === 'extra')
+                continue;
+            const child = node[key];
+            if (Array.isArray(child))
+                child.forEach(visit);
+            else if (child && typeof child === 'object')
+                visit(child);
+        }
+    };
+    visit(program);
+    return names;
+}
+function requiredFrom(init) {
+    if (init?.type === 'MemberExpression')
+        init = init.object;
+    if (init?.type !== 'CallExpression' || init.callee?.name !== 'require')
+        return null;
+    return typeof init.arguments[0]?.value === 'string' ? init.arguments[0].value : null;
+}
+const wanted = (s) => typeof s === 'string' && ((0, exports.baseOf)(s) in exports.WHOLE || iconSetSize(s) !== undefined);
+const IN_TYPE = /^(TSTypeReference|TSQualifiedName|TSTypeQuery|TSExpressionWithTypeArguments|TSInterfaceHeritage|TSClassImplements|GenericTypeAnnotation|QualifiedTypeIdentifier|TypeofTypeAnnotation)$/;
+function sitesIn(file, content, ast) {
+    const out = [];
+    const lines = content.split('\n');
+    const at = (node) => ({ file, line: node.loc.start.line, column: node.loc.start.column, snippet: (lines[node.loc.start.line - 1] ?? '').trim().slice(0, 120) });
+    const site = (node, source, form) => ({ ...at(node), source, form, members: [], whole: false, lookup: false, listed: false });
+    /** Reads every use of a binding that holds the library's object. False if it is only used as a type. */
+    const uses = (scope, name, s) => {
+        const members = new Set();
+        let value = false;
+        for (const p of scope.getBinding(name)?.referencePaths ?? []) {
+            const parent = p.parentPath;
+            if (IN_TYPE.test(parent.node.type))
+                continue;
+            value = true;
+            if ((parent.isMemberExpression() || parent.isOptionalMemberExpression()) && parent.node.object === p.node) {
+                const key = parent.node.property;
+                if (!parent.node.computed)
+                    members.add(key.name);
+                else if (key.type === 'StringLiteral')
+                    members.add(key.value);
+                else
+                    s.lookup = true;
+            }
+            else if (parent.isJSXMemberExpression())
+                members.add(parent.node.property.name);
+            else if (parent.isVariableDeclarator() && parent.node.init === p.node && parent.node.id.type === 'ObjectPattern' && parent.node.id.properties.every((x) => x.type === 'ObjectProperty' && !x.computed)) {
+                for (const x of parent.node.id.properties)
+                    members.add(x.key.name ?? x.key.value);
+            }
+            else if (parent.isCallExpression() && parent.node.callee.type === 'MemberExpression' && parent.node.callee.object?.name === 'Object' && /^(keys|values|entries)$/.test(parent.node.callee.property?.name))
+                s.listed = true;
+            else if (parent.isBinaryExpression() && parent.node.operator === 'in' && parent.node.right === p.node)
+                s.lookup = true;
+            else
+                s.whole = true;
+        }
+        s.members = [...members];
+        return value;
+    };
     try {
         (0, traverse_1.default)(ast, {
-            noScope: true,
             ImportDeclaration(path) {
-                const node = path.node;
-                const source = node.source?.value;
-                const loc = node.loc?.start;
-                if (!source || !loc)
+                const { node } = path;
+                const source = node.source.value;
+                if (!wanted(source) || node.importKind === 'type' || node.importKind === 'typeof')
                     return;
-                const packageName = source.split('/')[0];
-                const basePackage = source.startsWith('@') ? source.split('/').slice(0, 2).join('/') : packageName;
-                const heavy = HEAVY_PACKAGES[basePackage] || HEAVY_PACKAGES[packageName];
-                if (heavy) {
-                    issues.push({
-                        id: '', rule: 'bundle/heavy-package-import', category: 'bundle', severity: 'medium',
-                        file: filePath, line: loc.line, column: loc.column,
-                        title: `Heavy package: ${basePackage}`,
-                        description: `Package '${basePackage}' adds roughly ${heavy.size} to the bundle.${heavy.alternative ? ` Consider: ${heavy.alternative}.` : ''}`,
-                        snippet: snippetAt(content, loc.line),
-                        recommendation: heavy.alternative || 'Consider whether this dependency is necessary.',
-                        studyReference: 'Study 07',
-                        confidence: 0.75,
-                    });
+                for (const x of node.specifiers) {
+                    if (x.importKind === 'type' || x.importKind === 'typeof')
+                        continue;
+                    const imported = x.type === 'ImportSpecifier' ? x.imported.name ?? x.imported.value : null;
+                    const s = site(node, source, x.type === 'ImportNamespaceSpecifier' ? 'namespace' : imported === null || imported === 'default' ? 'default' : 'named');
+                    const value = uses(path.scope, x.local.name, s);
+                    // TypeScript drops an import that is only used in types.
+                    if (!value && /\.tsx?$/.test(file))
+                        continue;
+                    if (s.form === 'named') {
+                        const pack = imported === 'icons'; // lucide-react: an object with every icon
+                        const kept = { members: [imported], whole: false, lookup: pack, listed: s.listed };
+                        Object.assign(s, imported === 'loadLanguage' || imported === 'langs' ? { ...kept, ...languages(path.scope, x.local.name, imported, s) } : kept);
+                    }
+                    out.push(s);
                 }
-                const specifiers = node.specifiers || [];
-                const isNamespace = specifiers.some((s) => s.type === 'ImportNamespaceSpecifier');
-                const isTreeshakable = TREESHAKABLE_PACKAGES.some(p => source.includes(p));
-                if (isNamespace && isTreeshakable) {
-                    issues.push({
-                        id: '', rule: 'bundle/namespace-import', category: 'bundle', severity: 'high',
-                        file: filePath, line: loc.line, column: loc.column,
-                        title: 'Namespace import prevents tree-shaking',
-                        description: `'import * as' for '${source}' pulls in the entire package. Import only the functions you need.`,
-                        snippet: snippetAt(content, loc.line),
-                        recommendation: `Change to: import { specificFunction } from '${source}'`,
-                        studyReference: 'Study 07',
-                        confidence: 0.75,
-                    });
-                }
+            },
+            CallExpression(path) {
+                const { node } = path;
+                const source = node.arguments[0]?.value;
+                if (node.callee.name !== 'require' || !wanted(source) || path.scope.getBinding('require'))
+                    return;
+                const s = site(node, source, 'require');
+                const up = path.parentPath;
+                if (up.isVariableDeclarator() && up.node.id.type === 'Identifier')
+                    uses(up.scope, up.node.id.name, s);
+                else if (up.isVariableDeclarator() && up.node.id.type === 'ObjectPattern' && up.node.id.properties.every((x) => x.type === 'ObjectProperty'))
+                    s.members = up.node.id.properties.map((x) => x.key.name);
+                else if (up.isMemberExpression() && !up.node.computed)
+                    s.members = [up.node.property.name];
+                else
+                    s.whole = true;
+                out.push(s);
+            },
+            // `export * as Icons from 'lucide-react'` and `export { default } from 'lodash'`: used elsewhere, unseen.
+            ExportNamedDeclaration(path) {
+                const source = path.node.source?.value;
+                if (!wanted(source) || path.node.exportKind === 'type' || !((0, exports.baseOf)(source) in exports.WHOLE))
+                    return;
+                const names = path.node.specifiers.map((x) => (x.type === 'ExportSpecifier' ? x.local.name : '*'));
+                const s = site(path.node, source, 'named');
+                s.members = names.filter((n) => n !== '*' && n !== 'default');
+                s.whole = names.some((n) => n === '*' || n === 'default');
+                out.push(s);
             },
         });
     }
     catch {
-        // AST traversal failed — skip
+        return out;
     }
-    return issues;
+    return out;
 }
+/** The languages asked for by `loadLanguage('json')` and `langs.json()`. */
+function languages(scope, local, imported, s) {
+    if (imported === 'langs')
+        return { members: s.members, whole: s.whole, lookup: s.lookup, listed: s.listed };
+    const members = new Set();
+    let whole = false;
+    for (const p of scope.getBinding(local)?.referencePaths ?? []) {
+        const call = p.parentPath;
+        const arg = call.isCallExpression() && call.node.callee === p.node ? call.node.arguments[0] : null;
+        if (arg?.type === 'StringLiteral')
+            members.add(arg.value);
+        else if (!IN_TYPE.test(call.node.type))
+            whole = true;
+    }
+    return { members: [...members], whole };
+}
+//# sourceMappingURL=bundle-model.js.map
+
+/***/ }),
+
+/***/ 4581:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+/**
+ * Bundle size rules. The first version came from Study 07 (bundle-size-detector.ts); rewritten in the
+ * Bundle size story (empirical-study/stories/09-bundle-size, Stage 2).
+ *
+ *   bundle/whole-library    : every function of a library is sent to the browser, a few are used, and
+ *                             the same library offers them one by one. On 969 repositories kept apart
+ *                             for scoring 17 of its 28 findings were real (61%)
+ *   bundle/icon-set-by-name : a whole icon set is sent, because icons are looked up by name.
+ *                             EXPERIMENTAL and off in a default scan: 1 of 3 there, and 1 of 5 before.
+ *                             The others were icon pickers, documentation and demos
+ *
+ * Real means: it runs in a browser, nothing else in the bundle needs the whole library, and the change
+ * saves at least 10 KB gzipped, measured by bundling what the application imports.
+ *
+ * One finding per library and application, not per import: a bundler includes a library once. Both are
+ * made in finalize(), when every file has been read.
+ *
+ * Removed: bundle/heavy-package-import, which named 15 packages wherever they were imported, the fix
+ * included (`lodash/debounce`), and bundle/namespace-import, for which our own benchmark had found no
+ * difference: with esbuild, webpack and Rollup, `import * as` leaves the unused part out as well. On 51
+ * applications the two made 16,715 findings, and 9 libraries among them were worth a change.
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.bundleRules = void 0;
+const bundle_model_1 = __nccwpck_require__(280);
+const PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs', 'package.json'];
+// Tests, stories, examples, docs, scripts, vendored and minified code. As in the loop rules, kept here
+// rather than in the shared walker.
+const NOT_PRODUCT_PATH = new RegExp([
+    String.raw `(^|/)(tests?|__tests__|specs?|__mocks__|__fixtures__|fixtures|cypress|playwright|e2e|integration-tests|system-tests?|test-?utils?|test-?helpers?|testing|mocks?|mirage)(/|$)`,
+    String.raw `[._-](test|spec|e2e|stories|story|cy|mocks?)\.[cm]?[jt]sx?$`,
+    String.raw `(^|/)(examples?|example-apps|samples?|sandbox|playgrounds?|[\w-]+-(playground|demo|demos|examples?|docs)|dev|benchmarks?|demos?|docs?|documentation|website|stories|storybook|\.storybook|templates?|starters?)(/|$)`,
+    String.raw `(^|/)(scripts|bin)(/|$)`,
+    String.raw `(^|/)(vendor|third_party|\.yarn)(/|$)|\.min\.[cm]?js$`,
+].join('|'), 'i');
+/** A bundle rather than source: any line this long is generated. */
+function looksMinified(content) {
+    let start = 0;
+    while (start < content.length) {
+        const end = content.indexOf('\n', start);
+        const stop = end === -1 ? content.length : end;
+        if (stop - start > 5000)
+            return true;
+        start = stop + 1;
+    }
+    return false;
+}
+const model = new bundle_model_1.BundleModel();
+function detect(filePath, content, ast) {
+    const file = filePath.replace(/\\/g, '/');
+    if (NOT_PRODUCT_PATH.test(file))
+        return [];
+    if (/(^|\/)package\.json$/.test(file))
+        model.addPackage(file, content);
+    else if (ast && !looksMinified(content))
+        model.addFile(file, content, ast);
+    return [];
+}
+const list = (xs, n = 6) => (xs.length > n ? `${xs.slice(0, n).join(', ')} and ${xs.length - n} more` : xs.join(', '));
+const files = (sites) => { const n = new Set(sites.map((s) => s.file)).size; return n === 1 ? 'One file imports' : `${n} files import`; };
+const where = (app) => (app.dir ? ` in ${app.dir}` : '');
+const unread = (app) => (['vue', 'svelte', 'nuxt'].some((d) => app.plugins.has(d)) ? ' Component files (.vue, .svelte) are not read, so there may be more.' : '');
+const first = (sites) => [...sites].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)[0];
+function wholeLibrary(name, all, app) {
+    const lib = bundle_model_1.WHOLE[name];
+    if (lib.plugins && ((name === 'lodash' && app.rewritesLodash) || [...app.plugins].some((p) => lib.plugins.test(p))))
+        return null;
+    const sites = all.filter((s) => lib.entry(s, app));
+    if (sites.length === 0)
+        return null;
+    // `_(x)`, `_.chain(x)` or the object handed to other code: then all of it may be needed.
+    if (sites.some((s) => s.whole || s.lookup || s.listed || s.members.includes('chain') || s.members.includes('mixin')))
+        return null;
+    const members = [...new Set(sites.flatMap((s) => s.members))].sort();
+    if (members.length === 0 || members.length > lib.most)
+        return null;
+    const at = first(sites);
+    return {
+        id: '', rule: 'bundle/whole-library', category: 'bundle', severity: 'medium',
+        file: at.file, line: at.line, column: at.column, snippet: at.snippet,
+        title: `All of ${name} is sent to the browser`,
+        description: `${files(sites)} '${name}'${where(app)} by an entry that a bundler cannot cut down, so all of it is included: about ${lib.kb} KB gzipped. Used: ${list(members)}.${unread(app)}`,
+        recommendation: `Import only what you use: ${lib.fix(members)}. One import left in any file keeps the whole library, and so does a dependency that imports it, so check the result with a bundle analyzer.`,
+        studyReference: 'Study 07, Bundle size story',
+        empiricalSpeedup: `up to ${lib.kb} KB gzipped less`,
+        confidence: 0.6,
+    };
+}
+function iconSet(source, sites, app) {
+    const byName = sites.filter((s) => s.lookup);
+    // A picker, or a list of every icon, needs them all.
+    if (byName.length === 0 || sites.some((s) => s.listed))
+        return null;
+    const at = first(byName);
+    const kb = (0, bundle_model_1.iconSetSize)(source);
+    return {
+        id: '', rule: 'bundle/icon-set-by-name', category: 'bundle', severity: 'medium',
+        file: at.file, line: at.line, column: at.column, snippet: at.snippet,
+        title: `Every icon of ${source} is sent to the browser`,
+        description: `Icons of '${source}' are looked up by name${where(app)}, so the bundler has to keep the whole set: about ${kb} KB gzipped.`,
+        recommendation: 'Pass the icon component instead of its name, or keep a map of the icons you use. If people can choose any icon, load the set on demand with import().',
+        studyReference: 'Study 07, Bundle size story',
+        empiricalSpeedup: `up to ${kb} KB gzipped less`,
+        confidence: 0.35,
+    };
+}
+function finalize() {
+    const out = [];
+    // Two applications that import a library in the same files, all of them in shared packages, are one
+    // finding: there is one change to make.
+    const reported = new Set();
+    const add = (sites, issue) => {
+        if (!issue || sites.every((s) => reported.has(s)))
+            return;
+        sites.forEach((s) => reported.add(s));
+        out.push(issue);
+    };
+    for (const app of model.applications()) {
+        const libraries = new Map();
+        for (const s of app.sites) {
+            const key = (0, bundle_model_1.baseOf)(s.source) in bundle_model_1.WHOLE ? (0, bundle_model_1.baseOf)(s.source) : s.source;
+            libraries.set(key, [...(libraries.get(key) ?? []), s]);
+        }
+        for (const [name, sites] of libraries)
+            add(sites, name in bundle_model_1.WHOLE ? wholeLibrary(name, sites, app) : iconSet(name, sites, app));
+    }
+    return out;
+}
+const shared = { category: 'bundle', severity: 'medium', filePatterns: PATTERNS, needsAst: true, detect, finalize, reset: () => model.clear() };
 exports.bundleRules = [
-    {
-        id: 'bundle/heavy-package-import', name: 'Heavy Package Import', category: 'bundle', severity: 'medium',
-        filePatterns: JS_PATTERNS, needsAst: true, detect: detectBundleIssues,
-    },
-    {
-        id: 'bundle/namespace-import', name: 'Namespace Import', category: 'bundle', severity: 'high',
-        filePatterns: JS_PATTERNS, needsAst: true, detect: detectBundleIssues,
-    },
+    { id: 'bundle/whole-library', name: 'Whole Library', ...shared },
+    { id: 'bundle/icon-set-by-name', name: 'Icon Set By Name', experimental: true, ...shared },
 ];
 //# sourceMappingURL=bundle-rules.js.map
 
@@ -1823,131 +2309,467 @@ exports.bundleRules = [
 "use strict";
 
 /**
- * Caching rules — derived from Study 11 (missing-caching-detector.ts)
+ * Caching rules. The first version came from Study 11 (scanner.ts); rebuilt in the Caching story
+ * (empirical-study/stories/11-caching, Stage 2).
  *
- * Detects 2 anti-patterns using Babel AST traversal:
- *   caching/repeated-expensive-call — the same expensive call repeated in one function
- *   caching/api-without-cache       — fetch/axios/DB call in a frequently-invoked context with no cache indicator nearby
+ *   caching/repeated-query : the same database read or GET request twice in one run of a function
+ *
+ * EXPERIMENTAL, runs with `--category caching`. On the 52 applications kept apart for scoring, 2 of its 13
+ * findings were real. At least half was the condition, set beforehand, for a default scan. Most of the wrong
+ * ones were tests; that is repaired, but not scored again.
+ *
+ * Removed, with what the story found in 51 applications:
+ *   caching/repeated-expensive-call : 8,560 findings. It went by the name (`find` of an array, `query`) and
+ *     compared only literals and plain names, so two different SQL statements were the same call. What was
+ *     left when that is taken out was mostly `DROP INDEX` in generated migrations.
+ *   caching/api-without-cache : 2,128 findings, 0 real in a sample of 40. Whether an older answer will do is
+ *     not in the code.
+ *
+ * Not reported on purpose: the same `parseInt`, `new URL` or `JSON.parse` twice. That costs about a
+ * microsecond or less, and looking the result up is not much cheaper.
  */
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.cachingRules = void 0;
 const traverse_1 = __importDefault(__nccwpck_require__(8254));
-const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
-const EXPENSIVE_OPS = new Set(['fetch', 'axios', 'request', 'query', 'findAll', 'findMany', 'find', 'aggregate']);
-const CACHE_INDICATORS = ['cache', 'cached', 'memoize', 'memo', 'redis', 'localstorage', 'sessionstorage'];
-function snippetAt(code, line) {
-    return (code.split('\n')[line - 1] ?? '').trim().slice(0, 120);
-}
-function callSignature(node) {
-    const callee = node.callee;
-    const method = callee?.property?.name || callee?.name || '';
-    const args = (node.arguments || []).map((a) => a.value ?? a.name ?? 'expr').join(',');
-    return `${method}(${args})`;
-}
-function isFrequentContext(path) {
+const t = __importStar(__nccwpck_require__(9185));
+const db_call_heuristics_1 = __nccwpck_require__(7601);
+const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs', '*.mts', '*.cts'];
+const NOT_PRODUCT_PATH = new RegExp([
+    String.raw `(^|/)([\w.-]*[-_.])?(tests?|specs?|e2e)([-_.][\w.-]*)?(/|$)`,
+    String.raw `(^|/)(__tests__|__mocks__|__fixtures__|fixtures|mocks?|cypress|playwright|testing)(/|$)`,
+    String.raw `[._-](tests?|spec|test-d|e2e|e2e-spec|cy|stories|story|bench)(\.\w+)*\.[cm]?[jt]sx?$`,
+    String.raw `(^|/)(examples?|samples?|sandbox|playgrounds?|benchmarks?|demos?|docs?|website)(/|$)`,
+    String.raw `(^|/)(scripts|bin)(/|$)`,
+    String.raw `(^|/)(vendor|third_party|\.yarn)(/|$)|[.-]min\.[cm]?js$`,
+    String.raw `(^|/)(migrations?|upgrades?|seeds?|seeders?)(/|$)|\.seed\.|(^|/)(migrate|migration|upgrade|seed)s?\.\w+$`,
+].join('|'), 'i');
+/** A test by what is in it: `a.clienttest.tsx`, `a.integration.ts` and `conformance.ts` do not say so by a name that everyone uses. */
+const IS_TEST = /\b(describe|it|test)(\.(only|skip|each|concurrent)[^\n]{0,200}?)?\(\s*['"`]/;
+const EXPECTS = /\b(expect|assert(\.\w+)?|should\.\w+)\s*\(/;
+/** Asked again, these give another answer: a sequence, a lock, a clock. */
+const NOT_THE_SAME = /(nextval|random|newid|\bnow)\(|forupdate|forshare|forkeyshare|skiplocked|advisory|Date\.now|newDate\(\)|(uuid(v\d)?|nanoid|cuid|randomBytes|randomUUID)\(/i;
+const WRITES_SQL = /\b(insert\s+into|update\s+\S+\s+set|delete\s+from|merge\s+into|replace\s+into|truncate|drop|alter|create)\b/i;
+/** Methods that read. `query`, `raw` and `execute` count when their text is a SELECT. */
+const READ = /^(find|findOne|findFirst|findMany|findUnique|findBy|findAll|findAndCount|get|getOne|getMany|getRaw|getCount|count|exists|exist|aggregate|groupBy|distinct|first|pluck|all|list|load|lookup|select|selectFrom|executeTakeFirst|toArray|fetch|read)([A-Z_]\w*)?$/;
+const NOT_READ = /(AndUpdate|AndDelete|AndReplace|AndRemove|OrCreate|OrInsert|OrUpdate|OrBuild)$/;
+const HTTP_CLIENT = /^(axios|got|ky|superagent|needle|\$http|http|httpClient|\$axios)$/;
+/** An awaited call with a name like this leaves the data alone. Anything else between the two may change it. */
+const HARMLESS = /^(Boolean|Number|String|BigInt|find|get|fetch|load|list|count|exists?|aggregate|groupBy|distinct|first|pluck|all|allSettled|lookup|select|read|is|has|can|check|validate|verify|assert|ensureHas|must|require|authorize|authorise|parse|format|build|compute|calculate|resolve|decode|decrypt|encrypt|hash|compare|sign|render|serialize|serialise|json|text|toArray|then|catch|map|filter|includes|query|raw|t|translate|throwIf|throwUnless|info|debug|warn|error|log)([A-Z_]\w*)?$/;
+/** `validateAndSave`, `getOrCreate`: a harmless start, and a write after it. */
+const ALSO_WRITES = /[a-z](Run|Save|Update|Create|Delete|Remove|Insert|Execute|Write|Migrat|Sync|Apply|Recompute|Refresh|Reset|Upsert)/;
+const CHANGES = /^(create|update|save|insert|delete|remove|destroy|upsert|set|add|push|pop|shift|unshift|splice|sort|reverse|increment|decrement|patch|put|post|write|clear|reset|refresh|reload|invalidate|commit|flush|merge|assign|sleep|wait|delay|setTimeout|lock|acquire)([A-Z_]\w*)?$/;
+/** userDAL.findSteps(...), folderDB.getInfo(...), and any awaited x.findOneByName(...): more than db-call-heuristics takes for a query, because here it has to be there twice. */
+const DATA_HANDLE = /(DAL|Dal|DAO|Dao|DB|Db|Repository|Repo)$/;
+const FINDER = /^find(One|All|Many|First|Last|Unique|By)([A-Z]\w*)?$/;
+const text = (code, n) => code.slice(n.start, n.end).replace(/\/\*[\s\S]*?\*\/|(?<![:'"`\w])\/\/[^\n]*/g, '').replace(/\s+/g, '').replace(/,(?=[)\]}])/g, '');
+const short = (s, n = 60) => { const one = s.replace(/\s+/g, ' ').trim(); return one.length > n ? `${one.slice(0, n - 3)}...` : one; };
+const methodOf = (call) => {
+    const c = call?.callee;
+    return c?.type === 'Identifier' ? c.name : (c?.type === 'MemberExpression' || c?.type === 'OptionalMemberExpression') && !c.computed ? c.property?.name ?? '' : '';
+};
+const looksMinified = (content) => content.split('\n', 2000).some((line) => line.length > 2000);
+/** The end of a chain that starts here: `db.select().from(a)` for `db.select()`. `.then()` and `.catch()` are not part of it. */
+function wholeChain(path) {
     let p = path;
-    while (p?.node) {
-        const name = p.node.id?.name || p.node.key?.name || '';
-        if (['render', 'componentDidUpdate', 'useEffect'].includes(name))
-            return true;
-        if (name.startsWith('handle') || name.startsWith('on') || name.startsWith('render'))
-            return true;
+    while (p.parentPath && (p.parentPath.isMemberExpression() || p.parentPath.isOptionalMemberExpression()) && p.key === 'object') {
+        const call = p.parentPath.parentPath;
+        if (!call || !(call.isCallExpression() || call.isOptionalCallExpression()) || p.parentPath.key !== 'callee')
+            break;
+        if (['then', 'catch', 'finally'].includes(p.parentPath.node.property?.name))
+            break;
+        p = call;
+    }
+    return p;
+}
+/** Somebody waits for the result here: await, return, `.then()`, or an element of Promise.all([...]). */
+function isRun(path) {
+    let p = path;
+    while (p.parentPath && (p.parentPath.isTSNonNullExpression() || p.parentPath.isTSAsExpression() || p.parentPath.isParenthesizedExpression()))
         p = p.parentPath;
+    const up = p.parentPath;
+    if (!up)
+        return false;
+    if (up.isAwaitExpression() || up.isReturnStatement())
+        return true;
+    if (up.isArrowFunctionExpression() && p.key === 'body')
+        return true;
+    if ((up.isMemberExpression() || up.isOptionalMemberExpression()) && ['then', 'catch', 'finally'].includes(up.node.property?.name))
+        return true;
+    if (up.isArrayExpression()) {
+        const call = up.parentPath;
+        return !!call?.isCallExpression() && /^(all|allSettled)$/.test(methodOf(call.node));
     }
     return false;
 }
-function detectCachingIssues(filePath, content, ast) {
-    if (!ast)
+function readOf(path, code, ctx) {
+    const node = path.node;
+    const method = methodOf(node);
+    if (!method)
+        return null;
+    const callee = node.callee;
+    if (callee.type === 'Identifier') {
+        if (method !== 'fetch' && method !== '$fetch')
+            return null;
+        const options = node.arguments[1];
+        if (options && !(t.isObjectExpression(options) && !/\bmethod\b(?!\s*:\s*['"](GET|HEAD)['"])|\.\.\./.test(code.slice(options.start, options.end))))
+            return null;
+        return node.arguments.length && isRun(path) ? { path, key: text(code, node), what: 'request', label: short(code.slice(node.start, node.end)) } : null;
+    }
+    if (t.isIdentifier(callee.object) && HTTP_CLIENT.test(callee.object.name)) {
+        return /^(get|head)$/.test(method) && node.arguments.length && isRun(path) ? { path, key: text(code, node), what: 'request', label: short(code.slice(node.start, node.end)) } : null;
+    }
+    const end = wholeChain(path);
+    if (end !== path || !isRun(path))
+        return null; // looked at again as the end of its chain
+    const chain = [];
+    for (let c = node; c?.type === 'CallExpression' || c?.type === 'OptionalCallExpression'; c = c.callee?.object) {
+        const m = methodOf(c);
+        if (!m)
+            break;
+        chain.push(m);
+    }
+    if (chain.some((m) => NOT_READ.test(m) || CHANGES.test(m) && !/^(set|sort)$/.test(m)))
+        return null;
+    const sql = ['query', 'raw', 'execute', 'exec', '$queryRaw'].includes(method) ? (0, db_call_heuristics_1.flattenStringLiteral)(node.arguments[0]) : '';
+    if (sql ? !/^\s*(select|with)\b/i.test(sql) : !chain.some((m) => READ.test(m)))
+        return null;
+    for (let c = node; c?.type === 'CallExpression' || c?.type === 'OptionalCallExpression'; c = c.callee?.object) {
+        const m = methodOf(c);
+        if ((0, db_call_heuristics_1.isDefinitelyNotADatabaseCall)(c, m, ctx))
+            return null;
+        const on = c.callee?.object;
+        const receiver = on?.type === 'Identifier' ? on.name : on?.type === 'MemberExpression' && !on.computed ? on.property?.name : '';
+        if ((0, db_call_heuristics_1.classifyDatabaseCall)(c, m, ctx, true) || (receiver && (DATA_HANDLE.test(receiver) || FINDER.test(m))))
+            return { path, key: text(code, node), what: 'query', label: short(code.slice(node.start, node.end)) };
+    }
+    return null;
+}
+const EXITS = new Set(['ReturnStatement', 'ThrowStatement', 'ContinueStatement']);
+function endsRun(statements) { return statements.length > 0 && EXITS.has(statements[statements.length - 1].type); }
+/** `b` can run after `a` in one run of the function. `a` stands first in the text. */
+function onOnePath(a, b) {
+    const above = (p) => { const l = []; for (let q = p; q; q = q.parentPath)
+        l.push(q); return l; };
+    const A = above(a), B = above(b);
+    const nodes = new Set(A.map((q) => q.node));
+    const bi = B.findIndex((q) => nodes.has(q.node));
+    const meet = B[bi];
+    const ai = A.findIndex((q) => q.node === meet.node);
+    const ca = A[ai - 1], cb = B[bi - 1];
+    if (!ca || !cb)
+        return false;
+    if ((meet.isIfStatement() || meet.isConditionalExpression()) && ca.key !== 'test')
+        return false;
+    if (meet.isLogicalExpression() && meet.node.operator !== '&&')
+        return false;
+    if (meet.isSwitchStatement() && ca.key !== 'discriminant')
+        return false;
+    if (meet.isTryStatement() && (cb.key === 'handler' || ca.key === 'handler'))
+        return false;
+    // Everything from `a` up to the meeting point: a block that leaves at its end, or a catch
+    for (const q of A.slice(0, ai)) {
+        if (EXITS.has(q.node.type))
+            return false;
+        if (q.isCatchClause())
+            return false;
+        if (q.isBlockStatement() && endsRun(q.node.body))
+            return false;
+        if (q.isSwitchCase() && endsRun(q.node.consequent))
+            return false;
+    }
+    for (const q of B.slice(0, bi))
+        if (q.isCatchClause())
+            return false;
+    // `if (x === 1) { a } if (x === 2) { b }`: two values of one name
+    const tests = (l, i, key) => l.slice(0, i).filter((q) => (q.parentPath?.isIfStatement() || q.parentPath?.isConditionalExpression()) && q.key === key).map((q) => q.parentPath.node.test);
+    for (const x of tests(A, ai, 'consequent'))
+        for (const y of tests(B, bi, 'consequent'))
+            if (exclusive(x, y))
+                return false;
+    // `kind === 'to' ? a : b` and `kind === 'from' ? a : b`: the two are meant to swap
+    for (const x of tests(A, ai, 'alternate'))
+        for (const y of tests(B, bi, 'alternate'))
+            if (exclusive(x, y))
+                return false;
+    return true;
+}
+/** Names that a block, loop, catch or function makes for itself. */
+function declares(n) {
+    const names = [];
+    const pattern = (x) => {
+        if (!x)
+            return;
+        if (x.type === 'Identifier')
+            names.push(x.name);
+        else if (x.type === 'ObjectPattern')
+            x.properties.forEach((q) => pattern(q.value ?? q.argument));
+        else if (x.type === 'ArrayPattern')
+            x.elements.forEach(pattern);
+        else if (x.type === 'AssignmentPattern')
+            pattern(x.left);
+        else if (x.type === 'RestElement')
+            pattern(x.argument);
+    };
+    const statement = (x) => {
+        if (x?.type === 'VariableDeclaration')
+            x.declarations.forEach((d) => pattern(d.id));
+        else if (x?.type === 'FunctionDeclaration' || x?.type === 'ClassDeclaration')
+            pattern(x.id);
+    };
+    if (n.type === 'BlockStatement')
+        n.body.forEach(statement);
+    else if (n.type === 'SwitchStatement')
+        n.cases.forEach((c) => c.consequent.forEach(statement));
+    else if (n.type === 'ForOfStatement' || n.type === 'ForInStatement')
+        statement(n.left);
+    else if (n.type === 'ForStatement')
+        statement(n.init);
+    else if (n.type === 'CatchClause')
+        pattern(n.param);
+    return names;
+}
+/** A name in the call stands for another variable in one of the two places: `const { id } = a` in one block, `const { id } = b` in the other. */
+function otherVariable(a, b, names) {
+    const above = (p) => { const l = []; for (let q = p.parentPath; q; q = q.parentPath)
+        l.push(q.node); return l; };
+    const A = above(a), B = above(b);
+    const both = new Set(A.filter((n) => B.includes(n)));
+    return [...A, ...B].some((n) => !both.has(n) && declares(n).some((x) => names.has(x)));
+}
+/** `kind === 'a'` and `kind === 'b'`, or `x` and `!x`. */
+function exclusive(x, y) {
+    const eq = (n) => (n?.type === 'BinaryExpression' && n.operator === '===' || n?.operator === '==') && n.left && n.right ? [JSON.stringify(shape(n.left)), JSON.stringify(shape(n.right))] : null;
+    const a = eq(x), b = eq(y);
+    if (a && b)
+        return a[0] === b[0] && a[1] !== b[1];
+    const not = (n) => (n?.type === 'UnaryExpression' && n.operator === '!' ? n.argument : null);
+    const same = (m, n) => !!m && !!n && JSON.stringify(shape(m)) === JSON.stringify(shape(n));
+    return same(not(x), y) || same(x, not(y));
+}
+function shape(n) {
+    if (Array.isArray(n))
+        return n.map(shape);
+    if (!n || typeof n !== 'object')
+        return n;
+    const o = {};
+    for (const k of Object.keys(n))
+        if (!['start', 'end', 'loc', 'extra', 'range', 'leadingComments', 'trailingComments', 'innerComments'].includes(k))
+            o[k] = shape(n[k]);
+    return o;
+}
+/** Every variable named in `n`: not the `b` of `a.b`, nor the key of `{ key: value }`. */
+function collectNames(n, into) {
+    if (!n || typeof n !== 'object')
+        return;
+    if (Array.isArray(n)) {
+        n.forEach((x) => collectNames(x, into));
+        return;
+    }
+    if (n.type === 'Identifier') {
+        into.add(n.name);
+        return;
+    }
+    for (const k of Object.keys(n)) {
+        if (['loc', 'extra', 'leadingComments', 'trailingComments', 'innerComments'].includes(k))
+            continue;
+        if (!n.computed && (k === 'property' || (k === 'key' && !n.shorthand)))
+            continue;
+        collectNames(n[k], into);
+    }
+}
+const memberPath = (n) => (n.type === 'Identifier' ? n.name : n.type === 'ThisExpression' ? 'this' : n.type === 'MemberExpression' && !n.computed ? `${memberPath(n.object)}.${n.property.name}` : '?');
+/** Something between the two that can change the answer: a write, a wait, or a new value for a name in the call. */
+function changedBetween(fn, a, b, content) {
+    const from = a.path.node.end, to = b.path.node.start;
+    const names = new Set();
+    collectNames(b.path.node, names);
+    if (otherVariable(a.path, b.path, names))
+        return true;
+    const key = b.key;
+    let changed = false;
+    // A loop around the second one only: what stands after it also runs before it, on the next pass
+    const loops = [];
+    for (let q = b.path; q && q.node !== fn.node; q = q.parentPath)
+        if (/^(For|While|DoWhile)/.test(q.node.type) && !(q.node.start <= a.path.node.start && q.node.end >= a.path.node.end))
+            loops.push(q.node);
+    const between = (n) => (n.start >= from && n.end <= to) || loops.some((l) => n.start >= l.start && n.end <= l.end && !(n.start <= b.path.node.start && n.end >= b.path.node.end) && n !== b.path.node);
+    // `if (!version) { ... second ... }`, where the first one's branch gives `version` its value
+    const asked = new Set();
+    const askedMembers = [];
+    for (let q = b.path; q.parentPath && q.node !== fn.node; q = q.parentPath)
+        if (q.parentPath.isIfStatement() && q.key === 'consequent') {
+            collectNames(q.parentPath.node.test, asked);
+            askedMembers.push(text(content, q.parentPath.node.test));
+        }
+    // The first one is itself what gives that value: `if (a) { x.y = await read() } if (x.y == null) { ... }`
+    const target = a.path.findParent((p) => p.isAssignmentExpression() || p.isStatement());
+    if (target?.isAssignmentExpression() && target.node.left.type === 'MemberExpression' && askedMembers.some((m) => m.includes(text(content, target.node.left))))
+        return true;
+    if (target?.isAssignmentExpression() && target.node.left.type === 'Identifier' && asked.has(target.node.left.name))
+        return true;
+    fn.traverse({
+        noScope: true,
+        AssignmentExpression(p) {
+            if (!between(p.node))
+                return;
+            let l = p.node.left;
+            if (l.type === 'ObjectPattern' || l.type === 'ArrayPattern') {
+                changed = true;
+                p.stop();
+                return;
+            }
+            if (l.type === 'MemberExpression') {
+                // this.id = ..., options.where = ...: only if the call uses it, or the object as a whole
+                const path = l.computed ? '' : `${memberPath(l)}`;
+                let root = l;
+                while (root.type === 'MemberExpression')
+                    root = root.object;
+                const whole = root.type === 'Identifier' && names.has(root.name) && !new RegExp(`\\b${root.name.replace(/\$/g, '\\$')}\\.`).test(key);
+                if (whole || (path && (key.includes(path) || askedMembers.some((m) => m.includes(path))))) {
+                    changed = true;
+                    p.stop();
+                }
+                return;
+            }
+            if (l.type === 'Identifier' && (names.has(l.name) || asked.has(l.name))) {
+                changed = true;
+                p.stop();
+            }
+        },
+        UpdateExpression(p) { if (between(p.node) && t.isIdentifier(p.node.argument) && names.has(p.node.argument.name)) {
+            changed = true;
+            p.stop();
+        } },
+        'CallExpression|OptionalCallExpression'(p) {
+            if (!between(p.node))
+                return;
+            const m = methodOf(p.node);
+            // `if (!a) return res.send(404)`: whoever goes there does not come to the second one
+            if (p.findParent((q) => (q.isReturnStatement() || q.isThrowStatement()) && q.getFunctionParent()?.node === fn.node))
+                return;
+            const awaited = isRun(p); // also in Promise.all([...])
+            // Asked again after a lock, on purpose
+            const call = content.slice(p.node.start, Math.min(p.node.end, p.node.start + 400));
+            if (/lock/i.test(call.slice(0, 200)) || (awaited && WRITES_SQL.test(call))) {
+                changed = true;
+                p.stop();
+                return;
+            }
+            if (awaited ? !HARMLESS.test(m) || ALSO_WRITES.test(m) : CHANGES.test(m)) {
+                // list.push(x), map.set(k, v) on something the call does not use
+                const on = p.node.callee.object;
+                if (!awaited && t.isIdentifier(on) && !names.has(on.name))
+                    return;
+                changed = true;
+                p.stop();
+            }
+        },
+        'ForAwaitStatement|YieldExpression'(p) { if (between(p.node)) {
+            changed = true;
+            p.stop();
+        } },
+    });
+    return changed;
+}
+function detectRepeated(filePath, content, ast) {
+    if (!ast || !/\bawait\b|\.then\(/.test(content) || NOT_PRODUCT_PATH.test(filePath.replace(/\\/g, '/')) || looksMinified(content) || (IS_TEST.test(content) && EXPECTS.test(content)))
         return [];
     const issues = [];
-    const reportedSignatures = new Set();
     try {
+        const ctx = (0, db_call_heuristics_1.collectDbContext)(ast);
+        const byFunction = new Map();
         (0, traverse_1.default)(ast, {
             noScope: true,
-            CallExpression(path) {
-                const node = path.node;
-                const methodName = node.callee?.property?.name || node.callee?.name;
-                const loc = node.loc?.start;
-                if (!methodName || !loc || !EXPENSIVE_OPS.has(methodName))
+            'CallExpression|OptionalCallExpression'(path) {
+                const read = readOf(path, content, ctx);
+                if (!read || NOT_THE_SAME.test(read.key))
                     return;
-                const fnScope = path.getFunctionParent?.();
-                if (fnScope) {
-                    const sig = callSignature(node);
-                    const sigKey = `${filePath}:${fnScope.node.start}:${sig}`;
-                    let count = 0;
-                    try {
-                        (0, traverse_1.default)(fnScope.node, {
-                            noScope: true,
-                            CallExpression(inner) {
-                                if (callSignature(inner.node) === sig)
-                                    count++;
-                            },
-                        });
-                    }
-                    catch {
-                        // ignore
-                    }
-                    if (count > 1 && !reportedSignatures.has(sigKey)) {
-                        reportedSignatures.add(sigKey);
-                        issues.push({
-                            id: '', rule: 'caching/repeated-expensive-call', category: 'caching', severity: 'medium',
-                            file: filePath, line: loc.line, column: loc.column,
-                            title: `Repeated expensive call: ${methodName}`,
-                            description: `Identical call to '${methodName}' appears ${count} times in the same function. Cache the result in a variable.`,
-                            snippet: snippetAt(content, loc.line),
-                            recommendation: 'Store the result in a local variable and reuse it instead of calling again.',
-                            studyReference: 'Study 11',
-                            confidence: 0.6,
-                        });
-                    }
-                }
-                if (!fnScope)
+                const fn = path.getFunctionParent();
+                if (!fn)
                     return;
-                let hasCacheIndicator = false;
-                try {
-                    (0, traverse_1.default)(fnScope.node, {
-                        noScope: true,
-                        Identifier(inner) {
-                            const lower = inner.node.name?.toLowerCase() ?? '';
-                            if (CACHE_INDICATORS.some(c => lower.includes(c)))
-                                hasCacheIndicator = true;
-                        },
-                    });
-                }
-                catch {
-                    // ignore
-                }
-                if (!hasCacheIndicator && isFrequentContext(path)) {
-                    issues.push({
-                        id: '', rule: 'caching/api-without-cache', category: 'caching', severity: 'medium',
-                        file: filePath, line: loc.line, column: loc.column,
-                        title: `${methodName} without apparent caching`,
-                        description: `'${methodName}' is called in a frequently-invoked context (render/handler/effect) with no cache indicator nearby.`,
-                        snippet: snippetAt(content, loc.line),
-                        recommendation: 'Add a caching layer (in-memory cache, Redis, or HTTP cache headers) or memoize with useMemo/useCallback.',
-                        studyReference: 'Study 11',
-                        confidence: 0.5,
-                    });
-                }
+                let g = byFunction.get(fn.node);
+                if (!g)
+                    byFunction.set(fn.node, g = { fn, reads: new Map() });
+                const list = g.reads.get(read.key);
+                if (list)
+                    list.push(read);
+                else
+                    g.reads.set(read.key, [read]);
             },
         });
+        for (const { fn, reads } of byFunction.values()) {
+            for (const list of reads.values()) {
+                for (let i = 1; i < list.length; i++) {
+                    const first = list.slice(0, i).reverse().find((a) => onOnePath(a.path, list[i].path) && !changedBetween(fn, a, list[i], content));
+                    if (!first)
+                        continue;
+                    issues.push(issue(filePath, content, first, list[i]));
+                    break;
+                }
+            }
+        }
     }
     catch {
-        // AST traversal failed — skip
+        // A tree that Babel cannot walk: no findings
     }
     return issues;
 }
+function issue(file, content, first, second) {
+    const loc = second.path.node.loc.start;
+    const at = first.path.node.loc.start.line;
+    const thing = second.what === 'query' ? 'query' : 'request';
+    return {
+        id: '', rule: 'caching/repeated-query', category: 'caching', severity: 'medium',
+        file, line: loc.line, column: loc.column,
+        title: `The same ${thing} is sent twice: ${second.label}`,
+        description: `Line ${at} already asks for this, in the same function and with the same arguments, and nothing between the two lines seems to change the answer. ` +
+            `So one run of this function waits for two round trips where one would do.`,
+        snippet: (content.split('\n')[loc.line - 1] ?? '').trim().slice(0, 120),
+        recommendation: `Keep the result of line ${at} in a variable and use it here. If it is asked again on purpose, for example to see what another request changed in the meantime, leave it and say so in a comment.`,
+        studyReference: 'Study 11, Caching story',
+        confidence: 0.6,
+    };
+}
 exports.cachingRules = [
     {
-        id: 'caching/repeated-expensive-call', name: 'Repeated Expensive Call', category: 'caching', severity: 'medium',
-        filePatterns: JS_PATTERNS, needsAst: true, detect: detectCachingIssues,
-    },
-    {
-        id: 'caching/api-without-cache', name: 'API Call Without Cache', category: 'caching', severity: 'medium',
-        filePatterns: JS_PATTERNS, needsAst: true, detect: detectCachingIssues,
+        id: 'caching/repeated-query', name: 'Repeated Query', category: 'caching', severity: 'medium',
+        filePatterns: JS_PATTERNS, needsAst: true, experimental: true, detect: detectRepeated,
     },
 ];
 //# sourceMappingURL=caching-rules.js.map
@@ -2365,144 +3187,230 @@ function classifyDatabaseCall(callExpr, method, ctx, resultIsAwaited = false, al
 "use strict";
 
 /**
- * DOM manipulation rules — derived from Study 08 (dom-manipulation-detector.ts)
+ * DOM rules. The first version came from Study 08 (dom-pattern-detector.ts); rebuilt in the DOM story
+ * (empirical-study/stories/10-dom-manipulation, Stage 2).
  *
- * Detects 3 anti-patterns using Babel AST traversal:
- *   dom/manipulation-in-loop  — appendChild/innerHTML/etc inside a loop triggers repeated reflow
- *   dom/innerhtml-user-input  — innerHTML assigned from user input is an XSS risk
- *   dom/document-write        — document.write() blocks parsing
+ *   dom/innerhtml-append-in-loop : `list.innerHTML += ...` on every pass of a loop
+ *
+ * EXPERIMENTAL, runs with `--category dom`. The cost is real (about 250 ms for 1,000 elements, against 3), but
+ * the pattern is almost gone: 2 findings in 1,204 repositories, and in both the list stays short. At least
+ * half of the findings real was the condition, set beforehand, for a default scan.
+ *
+ * Removed, with what the story found:
+ *   dom/manipulation-in-loop : reported appendChild, insertBefore and removeChild in a loop. Chromium does
+ *     the layout once, after the loop, so a DocumentFragment saves nothing (3 to 5 ms either way for
+ *     1,000 elements). It also reported the loop that fills a DocumentFragment, which was its own advice.
+ *   dom/innerhtml-user-input : took any variable called `data` or `value` for user input. A security scanner
+ *     that follows the value does this better.
+ *   dom/document-write : none of the calls it found in the story's applications was one to change.
+ *
+ * Not reported on purpose: reading a size and writing a style in the same loop. It costs as much as
+ * innerHTML += does, but only 5 of the 82 loops that do it were worth changing. Whether there are ten
+ * elements or a thousand, and whether the class that is added changes anything, is not in the code.
  */
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.domRules = void 0;
 const traverse_1 = __importDefault(__nccwpck_require__(8254));
+const t = __importStar(__nccwpck_require__(9185));
 const JS_PATTERNS = ['*.js', '*.jsx', '*.ts', '*.tsx', '*.mjs'];
-const LOOP_TYPES = new Set(['ForStatement', 'ForOfStatement', 'ForInStatement', 'WhileStatement']);
-const EXPENSIVE_DOM_OPS = new Set(['appendChild', 'insertBefore', 'removeChild', 'replaceChild', 'insertAdjacentElement', 'insertAdjacentHTML']);
-const USER_INPUT_INDICATORS = new Set(['req', 'request', 'body', 'query', 'params', 'input', 'data', 'user', 'value']);
-function snippetAt(code, line) {
-    return (code.split('\n')[line - 1] ?? '').trim().slice(0, 120);
+const LOOPS = new Set(['ForStatement', 'ForInStatement', 'ForOfStatement', 'WhileStatement', 'DoWhileStatement']);
+const EACH = new Set(['forEach', 'map', 'filter', 'reduce', 'reduceRight', 'some', 'every', 'find', 'findIndex', 'flatMap', 'each']);
+/** A list written out in the code, or a count below this, stays small. In the story's benchmark 100 items take 2 ms. */
+const SMALL = 100;
+const NOT_PRODUCT_PATH = new RegExp([
+    String.raw `(^|/)(tests?|__tests__|specs?|__mocks__|__fixtures__|fixtures|cypress|e2e|integration-tests|test-utils)(/|$)`,
+    String.raw `[._-](test|spec|e2e|stories|story)\.[cm]?[jt]sx?$`,
+    String.raw `(^|/)(examples?|samples?|sandbox|playgrounds?|benchmarks?|demos?|docs?|website|stories|storybook|\.storybook)(/|$)`,
+    String.raw `(^|/)(scripts|bin)(/|$)`,
+    String.raw `(^|/)(vendor|third_party|\.yarn)(/|$)|[.-]min\.[cm]?js$`,
+].join('|'), 'i');
+function looksMinified(content) {
+    return content.split('\n', 2000).some((line) => line.length > 1000);
 }
-function looksLikeUserInput(node) {
-    if (!node)
+const snippetAt = (code, line) => (code.split('\n')[line - 1] ?? '').trim().slice(0, 120);
+const short = (s, n = 50) => { const one = s.replace(/\s+/g, ' '); return one.length > n ? `${one.slice(0, n - 3)}...` : one; };
+const bare = (n) => (t.isTSNonNullExpression(n) || t.isTSAsExpression(n) || t.isParenthesizedExpression(n) ? bare(n.expression) : n);
+const isHtml = (n) => (t.isMemberExpression(n) || t.isOptionalMemberExpression(n)) && !n.computed && t.isIdentifier(n.property) && (n.property.name === 'innerHTML' || n.property.name === 'outerHTML');
+/** `x.innerHTML += y`, `x.innerHTML = x.innerHTML + y` or `x.innerHTML = \`${x.innerHTML}...\``. */
+function addsToItself(node, text) {
+    const left = bare(node.left);
+    if (!isHtml(left))
         return false;
-    if (node.type === 'Identifier' && USER_INPUT_INDICATORS.has(node.name))
+    if (node.operator === '+=')
         return true;
-    if (node.type === 'MemberExpression') {
-        const objName = node.object?.name;
-        const propName = node.property?.name;
-        if (USER_INPUT_INDICATORS.has(objName) || ['body', 'query', 'params', 'value'].includes(propName))
+    if (node.operator !== '=')
+        return false;
+    const own = text(left);
+    let right = bare(node.right);
+    if (t.isTemplateLiteral(right))
+        return right.expressions.some((e) => text(bare(e)) === own);
+    while (t.isBinaryExpression(right) && right.operator === '+') {
+        if (text(bare(right.right)) === own)
             return true;
-        return looksLikeUserInput(node.object);
+        right = bare(right.left);
     }
-    if (node.type === 'TemplateLiteral') {
-        return (node.expressions || []).some((expr) => looksLikeUserInput(expr));
+    return right !== bare(node.right) && text(right) === own;
+}
+/** The loops around `path` that run it once per pass, from the inside out, up to the function it is in. */
+function loopsAround(path) {
+    const out = [];
+    for (let p = path; p.parentPath; p = p.parentPath) {
+        const up = p.parentPath;
+        if (LOOPS.has(up.node.type) && p.key === 'body') {
+            out.push({ node: up.node, items: t.isForOfStatement(up.node) || t.isForInStatement(up.node) ? up.node.right : null, count: t.isForStatement(up.node) && t.isBinaryExpression(up.node.test) ? up.node.test.right : null });
+        }
+        if (p.isFunction?.()) {
+            const callee = up.isCallExpression?.() && p.listKey === 'arguments' ? up.node.callee : null;
+            if (!(t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee)) || !t.isIdentifier(callee.property) || !EACH.has(callee.property.name))
+                break;
+            out.push({ node: up.node, items: callee.object, count: null });
+        }
+    }
+    return out;
+}
+/** Something that the code itself keeps small: a written-out list, or a number. */
+function staysSmall(loop, scope) {
+    const seen = (n) => {
+        let x = bare(n);
+        for (let i = 0; i < 3 && t.isIdentifier(x); i++) {
+            const b = scope.getBinding(x.name);
+            if (!b || b.constantViolations.length || !b.path.isVariableDeclarator() || !b.path.node.init || !t.isIdentifier(b.path.node.id))
+                break;
+            x = bare(b.path.node.init);
+        }
+        return x;
+    };
+    if (loop.items) {
+        const x = seen(loop.items);
+        return t.isArrayExpression(x) && x.elements.length < SMALL && !x.elements.some((e) => t.isSpreadElement(e));
+    }
+    if (loop.count) {
+        const x = seen(loop.count);
+        return t.isNumericLiteral(x) && x.value < SMALL;
     }
     return false;
 }
-function detectDomIssues(filePath, content, ast) {
-    if (!ast)
+/** The names in `target` that get another value on every pass: `row` in `for (const row of rows) row.innerHTML += ...`. */
+function changesPerPass(target, loop, scope) {
+    let changes = false;
+    const { start, end } = loop.node;
+    const inside = (n) => n && n.start >= start && n.end <= end;
+    const look = (n) => {
+        if (!n || changes)
+            return;
+        if (t.isIdentifier(n)) {
+            const b = scope.getBinding(n.name);
+            if (b && (inside(b.path.node) || b.constantViolations.some((v) => inside(v.node))))
+                changes = true;
+            return;
+        }
+        if (t.isMemberExpression(n) || t.isOptionalMemberExpression(n)) {
+            look(n.object);
+            if (n.computed)
+                look(n.property);
+            return;
+        }
+        if (t.isCallExpression(n)) {
+            look(n.callee);
+            n.arguments.forEach(look);
+            return;
+        }
+        if (t.isTemplateLiteral(n)) {
+            n.expressions.forEach(look);
+            return;
+        }
+        if (t.isBinaryExpression(n)) {
+            look(n.left);
+            look(n.right);
+            return;
+        }
+        if (t.isTSNonNullExpression(n) || t.isTSAsExpression(n))
+            look(n.expression);
+    };
+    look(target);
+    return changes;
+}
+function detectAppend(filePath, content, ast) {
+    if (!ast || !/(inner|outer)HTML/.test(content) || NOT_PRODUCT_PATH.test(filePath.replace(/\\/g, '/')) || looksMinified(content))
         return [];
     const issues = [];
+    const text = (n) => content.slice(n.start, n.end).replace(/[\s?!]+/g, '');
     try {
         (0, traverse_1.default)(ast, {
-            noScope: true,
-            enter(path) {
-                if (!LOOP_TYPES.has(path.node.type))
-                    return;
-                const loc = path.node.loc?.start;
-                if (!loc)
-                    return;
-                const operations = [];
-                let hasInnerHTML = false;
-                (0, traverse_1.default)(path.node, {
-                    noScope: true,
-                    CallExpression(inner) {
-                        const method = inner.node.callee?.property?.name;
-                        if (method && EXPENSIVE_DOM_OPS.has(method))
-                            operations.push(method);
-                    },
-                    AssignmentExpression(inner) {
-                        const prop = inner.node.left?.property?.name;
-                        if (prop === 'innerHTML' || prop === 'outerHTML') {
-                            hasInnerHTML = true;
-                            operations.push(prop);
-                        }
-                    },
-                });
-                if (operations.length > 0 || hasInnerHTML) {
-                    const severity = (operations.length > 2 || hasInnerHTML) ? 'high' : 'medium';
-                    issues.push({
-                        id: '', rule: 'dom/manipulation-in-loop', category: 'dom', severity,
-                        file: filePath, line: loc.line, column: loc.column,
-                        title: 'DOM manipulation in loop',
-                        description: `DOM manipulation inside a loop (${[...new Set(operations)].join(', ')}). Each iteration triggers reflow/repaint.`,
-                        snippet: snippetAt(content, loc.line),
-                        recommendation: 'Use a DocumentFragment or batch DOM updates outside the loop.',
-                        studyReference: 'Study 08',
-                        confidence: 0.75,
-                    });
-                }
-            },
             AssignmentExpression(path) {
                 const node = path.node;
-                const prop = node.left?.property?.name;
-                const loc = node.loc?.start;
-                if (!loc || (prop !== 'innerHTML' && prop !== 'outerHTML'))
+                if (!addsToItself(node, text))
                     return;
-                if (looksLikeUserInput(node.right)) {
-                    issues.push({
-                        id: '', rule: 'dom/innerhtml-user-input', category: 'dom', severity: 'critical',
-                        file: filePath, line: loc.line, column: loc.column,
-                        title: 'innerHTML set from user input (XSS risk)',
-                        description: 'Setting innerHTML with unsanitized user input is an XSS vulnerability.',
-                        snippet: snippetAt(content, loc.line),
-                        recommendation: 'Use textContent for plain text, createElement for elements, or sanitize with DOMPurify.',
-                        studyReference: 'Study 08',
-                        confidence: 0.7,
-                    });
-                }
-            },
-            CallExpression(path) {
-                const node = path.node;
-                const callee = node.callee;
+                const target = bare(node.left).object;
+                // The loop that adds to one and the same element. In `for (row) for (cell) row.innerHTML += cell` that is the inner one.
+                const loop = loopsAround(path).find((l) => !changesPerPass(target, l, path.scope) && !staysSmall(l, path.scope));
                 const loc = node.loc?.start;
-                if (!loc)
+                if (!loop || !loc)
                     return;
-                if (callee?.object?.name === 'document' && ['write', 'writeln'].includes(callee?.property?.name)) {
-                    issues.push({
-                        id: '', rule: 'dom/document-write', category: 'dom', severity: 'high',
-                        file: filePath, line: loc.line, column: loc.column,
-                        title: 'document.write() usage',
-                        description: 'document.write() blocks HTML parsing and is a well-known performance anti-pattern.',
-                        snippet: snippetAt(content, loc.line),
-                        recommendation: 'Use DOM methods (createElement/appendChild) or innerHTML instead.',
-                        studyReference: 'Study 08',
-                        confidence: 0.9,
-                    });
-                }
+                const name = short(content.slice(target.start, target.end));
+                issues.push({
+                    id: '', rule: 'dom/innerhtml-append-in-loop', category: 'dom', severity: 'high',
+                    file: filePath, line: loc.line, column: loc.column,
+                    title: `${name}.innerHTML is built up in a loop`,
+                    description: `Every pass turns all of \`${name}\` into text, adds to it, and parses it again, so the work grows with the square of the number of passes. ` +
+                        `In Chromium 1,000 small elements take about 250 ms this way, and 3 ms when they are added once. ` +
+                        `Each pass also replaces the elements that are there, so their event listeners, focus and scroll position are lost.`,
+                    snippet: snippetAt(content, loc.line),
+                    codeBefore: content.slice(loop.node.start, loop.node.end),
+                    recommendation: 'Collect the HTML in an array or a string and set `innerHTML` once after the loop, or call `insertAdjacentHTML(\'beforeend\', html)` on each pass, which leaves the rest alone. ' +
+                        'Either way, escape text that people wrote.',
+                    studyReference: 'Study 08 BM-02, DOM story',
+                    empiricalSpeedup: 'about 80x at 1,000 elements, 4x at 100',
+                    confidence: 0.6,
+                });
             },
         });
     }
     catch {
-        // AST traversal failed — skip
+        // A name declared twice, or a tree that Babel cannot walk: no findings
     }
     return issues;
 }
 exports.domRules = [
     {
-        id: 'dom/manipulation-in-loop', name: 'DOM Manipulation in Loop', category: 'dom', severity: 'high',
-        filePatterns: JS_PATTERNS, needsAst: true, detect: detectDomIssues,
-    },
-    {
-        id: 'dom/innerhtml-user-input', name: 'innerHTML with User Input', category: 'dom', severity: 'critical',
-        filePatterns: JS_PATTERNS, needsAst: true, detect: detectDomIssues,
-    },
-    {
-        id: 'dom/document-write', name: 'document.write() Usage', category: 'dom', severity: 'high',
-        filePatterns: JS_PATTERNS, needsAst: true, detect: detectDomIssues,
+        id: 'dom/innerhtml-append-in-loop', name: 'innerHTML Built Up in a Loop', category: 'dom', severity: 'high',
+        filePatterns: JS_PATTERNS, needsAst: true, experimental: true, detect: detectAppend,
     },
 ];
 //# sourceMappingURL=dom-rules.js.map
@@ -88904,7 +89812,7 @@ module.exports = parseParams
 /***/ ((module) => {
 
 "use strict";
-module.exports = {"rE":"1.8.0"};
+module.exports = {"rE":"2.0.0"};
 
 /***/ }),
 

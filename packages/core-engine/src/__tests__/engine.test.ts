@@ -70,9 +70,9 @@ describe('core-engine integration', () => {
     // which specific rule id was requested.
     const registry = new RuleRegistry();
     registry.registerAll(getAllRules());
-    const report = analyzeDirectory({ targetPath: FIXTURES_DIR, rules: ['dom/document-write'] }, registry);
+    const report = analyzeDirectory({ targetPath: FIXTURES_DIR, rules: ['dom/innerhtml-append-in-loop'] }, registry);
     expect(report.issues.length).toBeGreaterThan(0);
-    expect(report.issues.every(i => i.rule === 'dom/document-write')).toBe(true);
+    expect(report.issues.every(i => i.rule === 'dom/innerhtml-append-in-loop')).toBe(true);
   });
 
   it('gives a nested loop exactly one nested-loop finding, not one per depth level', () => {

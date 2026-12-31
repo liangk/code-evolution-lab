@@ -22,6 +22,9 @@ const VERSION: string = require('../package.json').version;
 // whose filePatterns list `*.cjs` read it: the blocking-io rules so far.
 const JS_EXTENSIONS = new Set(['.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs']);
 const PRISMA_FILES = new Set(['schema.prisma']);
+// Read by the bundle rules, to know which code belongs to which application. Not a file with code
+// in it, so it is not counted as scanned.
+const PACKAGE_FILE = 'package.json';
 const SKIP_DIRS = new Set([
   'node_modules', '.git', 'dist', '.next', '.nuxt', 'build', 'coverage', '__pycache__',
   '__tests__', '__mocks__', 'e2e', '.turbo',
@@ -111,7 +114,7 @@ function collectFiles(dir: string, exclude: string[] = []): string[] {
       if (stat.isDirectory()) { walk(full); continue; }
       if (TEST_FILE.test(entry)) continue;
       const ext = extname(entry);
-      if (JS_EXTENSIONS.has(ext) || PRISMA_FILES.has(entry)) {
+      if (JS_EXTENSIONS.has(ext) || PRISMA_FILES.has(entry) || entry === PACKAGE_FILE) {
         files.push(full);
       }
     }
@@ -152,7 +155,7 @@ export function analyzeFile(
   try { content = readFileSync(filePath, 'utf-8'); } catch { return []; }
 
   const relPath = relative(targetRoot, filePath).replace(/\\/g, '/');
-  const needsAst = applicable.some(r => r.needsAst);
+  const needsAst = fileName !== PACKAGE_FILE && applicable.some(r => r.needsAst);
   const ast = needsAst ? tryParseAst(content) : null;
 
   // Several RuleDefinitions commonly share one detect() function — one AST
@@ -199,9 +202,8 @@ export function analyzeFile(
  * no warning, just zero findings.
  */
 function schemaFirst(a: string, b: string): number {
-  const aSchema = a.endsWith('.prisma') ? 0 : 1;
-  const bSchema = b.endsWith('.prisma') ? 0 : 1;
-  return aSchema - bSchema || a.localeCompare(b);
+  const first = (f: string) => (f.endsWith('.prisma') || basename(f) === PACKAGE_FILE ? 0 : 1);
+  return first(a) - first(b) || a.localeCompare(b);
 }
 
 export function analyzeDirectory(options: ScanOptions, registry: RuleRegistry): AnalysisReport {
@@ -227,7 +229,7 @@ export function analyzeDirectory(options: ScanOptions, registry: RuleRegistry): 
   // A .cjs file no active rule reads is left out entirely, so it does not
   // change the file count (and the score) of a scan that has no use for it.
   const files = [...new Set(roots.flatMap(root => collectFiles(root, exclude)))]
-    .filter(f => extname(f) !== '.cjs' || rulesForFile(basename(f), activeRules).length > 0)
+    .filter(f => (extname(f) !== '.cjs' && basename(f) !== PACKAGE_FILE) || rulesForFile(basename(f), activeRules).length > 0)
     .sort(schemaFirst);
   let allIssues: DiagnosticIssue[] = [];
 
@@ -271,7 +273,7 @@ export function analyzeDirectory(options: ScanOptions, registry: RuleRegistry): 
     return a.file.localeCompare(b.file) || a.line - b.line;
   });
 
-  const summary = buildSummary(files.length, filtered);
+  const summary = buildSummary(files.filter(f => basename(f) !== PACKAGE_FILE).length, filtered);
 
   // Denominators from the rules that ran. Collected after the scan, since a
   // rule can only say how much it examined once it has examined it.

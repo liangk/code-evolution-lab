@@ -4,7 +4,7 @@
 
 `code-evolution-lab` scans a project for patterns such as database queries in a loop, synchronous calls in a request handler, regexes that hang, listeners that are never removed and missing Prisma indexes.
 
-Every rule started as a study in [liangk/empirical-study](https://github.com/liangk/empirical-study): a benchmark of what the pattern costs, and a scan of real repositories. Then we went back. For eight of the eleven categories we scanned the same kind of code again at fixed commits, checked what the rules reported against the source, and rebuilt them. Most of what the first versions reported was wrong, and the original articles now say so.
+Every rule started as a study in [liangk/empirical-study](https://github.com/liangk/empirical-study): a benchmark of what the pattern costs, and a scan of real repositories. Then we went back. For each of the eleven categories we scanned the same kind of code again at fixed commits, checked what the rules reported against the source, and rebuilt them. Most of what the first versions reported was wrong, and the original articles now say so.
 
 So a finding is a place to look. It is not a proven problem, and the table below says how much to trust it.
 
@@ -28,23 +28,24 @@ It runs on your machine and needs Node.js 18 or later.
 | [Missing indexes](https://github.com/liangk/empirical-study/tree/main/stories/02-missing-index) | On | 2,961 Prisma schemas | 5 of 31 right, on one project | Foreign keys: read exactly as Prisma reads them. The other three rules: **not measured** |
 | [Loops](https://github.com/liangk/empirical-study/tree/main/stories/08-loops) | **Off** | 25 applications | about 4% real | **24 of 51** real |
 | [Resource leaks](https://github.com/liangk/empirical-study/tree/main/stories/05-resource-leaks) | **Off** | 359 repositories | almost none | **2 of 122** real |
-| Bundle size, DOM, caching | On | **Not checked yet** | | See [below](#three-categories-are-not-checked-yet) |
+| [Bundle size](https://github.com/liangk/empirical-study/tree/main/stories/09-bundle-size) | On | 969 repositories | 9 of 68 libraries | **17 of 28** real |
+| [DOM](https://github.com/liangk/empirical-study/tree/main/stories/10-dom-manipulation) | **Off** | 1,057 repositories | 2 of 30 read, for two of three rules | **0 of 2** real |
+| [Caching](https://github.com/liangk/empirical-study/tree/main/stories/11-caching) | **Off** | 52 applications | 0 of 40 sampled, for one of two rules | **2 of 13** real |
 
 What these numbers rest on:
 
-- **Most rules were tuned on the code they were scored on.** Expect less on yours. The exceptions are loops, scored once on applications kept apart, and part of N+1: 23 of 23 on five repositories never used for tuning.
+- **Most rules were tuned on the code they were scored on.** Expect less on yours. The exceptions are loops, bundle size, DOM and caching, scored on repositories kept apart, and part of N+1: 23 of 23 on five repositories never used for tuning.
 - **The reading was done with AI assistants**, against written criteria. The criteria, the labels and the scripts are in the linked folders, so you can check them.
 - **They miss things.** The memory rules find 6 of the 31 leaks we knew of, and the loop rules 2 of 18. ReDoS leaves out regexes that need tens of thousands of characters to hang. A clean scan means that nothing obvious was found.
 - **Real is not the same as urgent.** A real N+1 on ten rows in an admin page can wait. How often the code runs and on how much data is something you know and the scanner doesn't.
 
-### Three categories are not checked yet
+### Why four categories are off
 
-The bundle, DOM and caching rules are still first versions, and they match on names. Yet they make up [about 60%](https://github.com/liangk/empirical-study/blob/main/stories/08-loops/results/default-scan.json) of what a default scan reports in a typical application (the median of 50). Treat them as hints. What we know so far:
+Since we checked the loops, a new rule runs in a default scan only if at least half of its findings are real on repositories kept apart. We write that down before we score. The loop, DOM and caching rules didn't get there, and for resource leaks it was 2 of 122, so they run only when you name them. Mostly for the same reason: the code shows what is done, but not how often, or on how much. A loop over ten toolbar buttons and a loop over ten thousand rows look alike.
 
-- **Caching** counts any call named `find`, `query` or `request` as expensive, so `Array.find()` is reported too. It compares arguments only when they are literals or plain names: two different SQL statements can count as the same call. And on a generated migration of a few megabytes it can take minutes.
-- **`bundle/heavy-package-import`** can't tell browser code from server code, where the size of a package matters much less.
-- **`bundle/namespace-import`** contradicts [our own benchmark](https://stackinsight.dev/blog/bundle-bloat-empirical-study): with esbuild, `import * as` and named imports of a library that supports tree-shaking gave the same bundle.
-- **`dom/manipulation-in-loop`** also reports `appendChild`, which [cost nothing extra](https://stackinsight.dev/blog/dom-manipulation-empirical-study) in Chromium. `innerHTML` in a loop is the part that matters.
+The older categories haven't been held to that bar. See blocking I/O and missing indexes in the table.
+
+In 51 open-source applications a default scan now makes [8,818 findings](https://github.com/liangk/empirical-study/blob/main/stories/11-caching/results/default-scan.json), 96 in the typical one. 36% are blocking I/O and mostly `low`, 25% large payloads, 24% missing indexes and 13% N+1 queries.
 
 ## Commands
 
@@ -59,7 +60,7 @@ Scans the given directories (default: the current one), prints the findings, and
 | Flag | What it does | Default |
 |------|-------------|---------|
 | `-s, --severity <level>` | Lowest severity to report: `critical\|high\|medium\|low` | `low` |
-| `-c, --category <cat>` | One category: `n1\|blocking-io\|memory\|index\|payload\|redos\|bundle\|dom\|caching\|loop\|resource` | all but `loop` and `resource` |
+| `-c, --category <cat>` | One category: `n1\|blocking-io\|memory\|index\|payload\|redos\|bundle\|dom\|caching\|loop\|resource` | all but `loop`, `resource`, `dom` and `caching` |
 | `--experimental` | Also run every rule that is off by default | off |
 | `--solutions` | Add a suggested fix to each finding that has one, in `results.json` | off |
 | `-o, --output <dir>` | Where to write the files | `.codeevolution/` |
@@ -105,7 +106,7 @@ Runs the original benchmarks of studies 01 to 05 on your machine. 01 and 05 need
 
 ## Rules
 
-42 rules in 11 categories. Severity is a judgement about impact if the finding is real. It says nothing about how likely that is.
+39 rules in 11 categories. 26 of them run in a default scan. Severity is a judgement about impact if the finding is real. It says nothing about how likely that is.
 
 ### N+1
 
@@ -208,17 +209,44 @@ We had set the bar for a default scan at half of the findings real, before scori
 
 Code that opens such a handle mostly takes care of it, often in another file. Use `--category resource` as a checklist for an audit, not as a list of leaks.
 
-### Bundle, DOM and caching (not checked yet)
+### Bundle size
+
+| Rule | Severity | Default scan | Reports |
+|---|---|---|---|
+| `bundle/whole-library` | medium | On | All of lodash, validator, crypto-js, the default export of lodash-es, or every language of `@uiw/codemirror-extensions-langs` is sent to the browser, and a few parts are used |
+| `bundle/icon-set-by-name` | medium | **Off** (`--category bundle`) | A whole icon set is sent, because icons are looked up by name: `Icons[name]` |
+
+One finding per library and application, not per import. A bundler includes a library once, and it stays until the last such import is gone.
+
+The rule follows imports from the code that runs in a browser. It leaves out types, servers and tests, and what a build plugin or Next.js already rewrites. It can't see whether a dependency brings in the whole library anyway, so check the result with a bundle analyzer. Desktop applications look like web applications to it.
+
+**Cost:** `import { debounce } from 'lodash'` adds 27 KB gzipped, as much as importing all of it. `lodash/debounce` adds 1.6 KB. `import _ from 'lodash-es'` is worse than both: 34 KB. The 38 real findings we measured saved between 13 KB and 514 KB, with a median of 26 KB.
+
+**Not reported, on purpose:** `import { Button } from '@mui/material'` and `import * as d3 from 'd3'`. With esbuild, webpack and Rollup they are cut down to what you use. Nor moment, axios or jQuery: only another library would be smaller, and that is your decision.
+
+### DOM (off by default)
 
 | Rule | Severity | Reports |
 |---|---|---|
-| `bundle/heavy-package-import` | medium | An import of one of 15 packages listed as heavy. We measured two: lodash is 17.6 times the size of the same function from `lodash-es`, and moment 5.9 times dayjs. The other sizes are rough figures |
-| `bundle/namespace-import` | high | `import * as` of a library that supports tree-shaking. Our benchmark found no difference |
-| `dom/manipulation-in-loop` | medium to high | `innerHTML`, `appendChild` and the like in a loop. Adding to `innerHTML` 1,000 times took 223 ms, against 0.4 ms in one go. `appendChild` showed no difference |
-| `dom/innerhtml-user-input` | critical | `innerHTML` set from something named like user input. It goes by the name, so check where the value comes from |
-| `dom/document-write` | high | `document.write()` |
-| `caching/repeated-expensive-call` | medium | The same call twice in one function |
-| `caching/api-without-cache` | medium | A request in a handler, effect or render function, with no sign of a cache nearby |
+| `dom/innerhtml-append-in-loop` | high | `list.innerHTML += ...` on every pass of a loop, which parses the whole list again each time |
+
+The pattern is slow, and it's rare. In 1,204 repositories the rule found two, both on lists that stay short. Our study's scan had 127 findings for `innerHTML` in a loop, and in product code none of them adds to it.
+
+**Cost:** adding 1,000 small elements this way took 256 ms, against 3 ms when they are added once. At 100 elements it's 2.5 ms.
+
+**Not reported, on purpose:** measuring and writing in the same loop, known as layout thrashing. It costs as much: 214 ms for 1,000 elements, against 3. But of 82 such loops that we read, 5 were worth changing. Nor `appendChild` in a loop, which costs the same as a fragment.
+
+### Caching (off by default)
+
+| Rule | Severity | Reports |
+|---|---|---|
+| `caching/repeated-query` | medium | The same database read or `GET` request twice in one function, with nothing in between that changes the answer |
+
+It looks at one function at a time. A user that is loaded in a middleware and again in the handler is not found.
+
+On 52 applications that we had kept apart, 2 of its 13 findings were real, and 9 were tests with names it didn't know. Before that, 1,096 other repositories, mostly libraries, gave 6 findings, all in tests. Those are left out now, but we haven't scored it again.
+
+**Not reported, on purpose:** `parseInt`, `new URL` or `JSON.parse` called twice. A second call costs about a microsecond or less, and looking the result up in a cache isn't much cheaper.
 
 ## Output
 
@@ -249,7 +277,7 @@ A finding in `results.json`:
 
 `empiricalSpeedup` is what a benchmark measured, not a prediction for your code. `confidence` is a weight we set by hand for each rule. It is not the measured share of real findings: that is in the table at the top.
 
-**The score** (0 to 100) adds up the findings, weighted by severity and `confidence`, and divides by the number of files. It is useful for one thing: seeing whether the same project moves. It is not a grade. On 50 open-source applications it runs from 69 to 99, half of them at 94 or more, and we have no evidence that a higher score means faster software.
+**The score** (0 to 100) adds up the findings, weighted by severity and `confidence`, and divides by the number of files. It is useful for one thing: seeing whether the same project moves. It is not a grade. On 51 open-source applications it runs from 80 to 100, half of them at 98 or more, and we have no evidence that a higher score means faster software.
 
 ## In CI
 
@@ -278,10 +306,11 @@ Checking our own studies changed a lot of what we had published. The articles ke
 | 02 Blocking I/O | 10,609 calls, about 7% in request paths | About 3% block other work |
 | 03 Memory leaks | 55,864 missing cleanups | About 3.5% are leaks |
 | 04 Loops | 2,238 anti-patterns in JavaScript | 31% don't run once per pass of a loop, and the detector could not see the nested loop the study measured |
+| 07 Bundle size | 3,637 imports that cost 77 MB | 44 libraries in 29 applications, 0.8 MB at most: a bundler includes a library once |
+| 08 DOM | Layout thrashing is 2.3 times slower, and 2,789 findings | Our benchmark never caused it. When it happens it is 74 times slower at 1,000 elements. 5 of the 82 loops we read are worth changing |
 | 09 Large payloads | 52,010 findings | 12.7% are database calls at all |
 | 10 ReDoS | 9,528 patterns | The detector reported any group with a `\|` in it |
-
-Studies 07, 08 and 11 (bundle, DOM, caching) have not been checked this way.
+| 11 Caching | 1,247 cache opportunities | Not the figures of our scan, which has 12,009 findings. None of those is a query or request sent twice |
 
 If a rule is wrong on your code, [open an issue](https://github.com/liangk/code-evolution-lab/issues) with the snippet. Many of the tests in this repository began as a wrong finding.
 

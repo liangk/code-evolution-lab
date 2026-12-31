@@ -12,7 +12,7 @@ Node.js 18 or later. Types are included.
 
 ## Before you build on it
 
-The 42 rules come from eleven studies in [liangk/empirical-study](https://github.com/liangk/empirical-study). For eight categories we checked what the rules report against the source, and rebuilt them, because most of what the first versions reported was wrong. This is where they stand:
+The 39 rules come from eleven studies in [liangk/empirical-study](https://github.com/liangk/empirical-study). For every category we checked what the rules report against the source, and rebuilt them, because most of what the first versions reported was wrong. This is where they stand:
 
 | Category | Default scan | Findings that are real |
 |---|---|---|
@@ -24,7 +24,9 @@ The 42 rules come from eleven studies in [liangk/empirical-study](https://github
 | `index` | On | Foreign keys are read exactly as Prisma reads them. The other three rules are not measured |
 | `loop` | **Off** | 24 of 51 for two rules, about 4% for the other five |
 | `resource` | **Off** | 2 of 122 |
-| `bundle`, `dom`, `caching` | On | **Not checked yet.** They match on names, and make up [about 60%](https://github.com/liangk/empirical-study/blob/main/stories/08-loops/results/default-scan.json) of the findings in a typical application |
+| `bundle` | On, one of two rules | 17 of 28, on repositories kept apart for scoring |
+| `dom` | **Off** | 0 of 2, in 1,057 repositories kept apart for scoring |
+| `caching` | **Off** | 2 of 13, in 52 applications kept apart for scoring |
 
 Most rules were tuned on the code they were scored on, so expect less on yours. They also miss things. The [command line tool's README](https://github.com/liangk/code-evolution-lab/tree/main/packages/cli#how-often-is-a-finding-right) has the details, every rule, and the known problems.
 
@@ -58,7 +60,7 @@ Other options:
 | `includeExperimental` | Also run every rule that is off by default |
 | `exclude` | Skip files and directories with these exact names. Not globs |
 
-**Rules that are off by default** carry `experimental: true`, and run when you name their category or id. With `experimental: 'by-id'` naming the category is not enough. Five loop rules are like that, because they would bury the other two.
+**Rules that are off by default** carry `experimental: true`, and run when you name their category or id. Naming `bundle` therefore runs one rule more than a default scan does. With `experimental: 'by-id'` naming the category is not enough. Five loop rules are like that, because they would bury the other two.
 
 `report.metrics` holds what the rules looked at, for example `index.foreignKeys`. One foreign key without an index means something else among three than among three hundred.
 

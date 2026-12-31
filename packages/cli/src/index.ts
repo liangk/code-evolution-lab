@@ -31,8 +31,8 @@ Examples:
   $ code-evolution-lab analyze server/routes server/commands server/queues
 `)
   .option('-s, --severity <level>', 'Minimum severity: critical|high|medium|low', 'low')
-  .option('-c, --category <cat>', 'Filter by category: n1|blocking-io|memory|loop|index|bundle|dom|payload|redos|caching|resource (loop and resource are experimental and run only when named)')
-  .option('--experimental', 'Also run every experimental rule: resource, loop, and the loop rules that report any await, regex or nested loop inside a loop')
+  .option('-c, --category <cat>', 'Filter by category: n1|blocking-io|memory|loop|index|bundle|dom|payload|redos|caching|resource (loop, resource, dom, caching and bundle/icon-set-by-name are experimental and run only when named)')
+  .option('--experimental', 'Also run every experimental rule: resource, dom, caching, loop, bundle/icon-set-by-name, and the loop rules that report any await, regex or nested loop inside a loop')
   .option('-o, --output <dir>', 'Output directory', '.codeevolution')
   .option('--solutions', 'Generate a suggested rewrite for each finding (written to results.json)')
   .option('--json', 'Output JSON only (no console)')

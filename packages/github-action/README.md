@@ -143,13 +143,13 @@ The action looks for `.codeevolution/baseline.json` at the repo root first, then
 | **Loop** | Experimental, not run by the action (use the CLI with `--category loop`) | Study 04: Loop Performance |
 | **Index** | 4 anti-patterns (FK, filter, sort, composite — Prisma) | Study 05: Missing Index |
 | **Resource** | Experimental, not run by the action (use the CLI with `--category resource`) | Study 06: Resource Leaks |
-| **Bundle** | 2 anti-patterns (heavy packages, namespace imports) | Study 07: Bundle Bloat |
-| **DOM** | 3 anti-patterns (loop manipulation, innerHTML XSS, document.write) | Study 08: DOM Manipulation |
+| **Bundle** | 1 anti-pattern (a whole library such as lodash in the browser code) | Study 07: Bundle Bloat |
+| **DOM** | Experimental, not run by the action (use the CLI with `--category dom`) | Study 08: DOM Manipulation |
 | **Payload** | 6 anti-patterns (unbounded queries, large returns, API responses, unbounded GraphQL, deep includes, select-star) | Study 09: Large Payloads |
 | **ReDoS** | 2 anti-patterns (dangerous patterns, regex on user input) | Study 10: ReDoS |
-| **Caching** | 2 anti-patterns (repeated calls, uncached hot paths) | Study 11: Caching |
+| **Caching** | Experimental, not run by the action (use the CLI with `--category caching`) | Study 11: Caching |
 
-All rules are backed by controlled benchmarks with statistical significance testing (Welch's t-test, Cohen's d, power-law regression).
+Every rule comes from a benchmark and from a scan of real repositories. How often each one is right is in the [CLI's README](https://github.com/liangk/code-evolution-lab/tree/main/packages/cli#how-often-is-a-finding-right).
 
 ## Links
 

@@ -5,29 +5,56 @@ All notable changes to `code-evolution-lab` and `@code-evolution/core-engine`.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.0.0] - 2026-12-31
 
-The loop rules were scored on 51 open-source applications. In 1.8.0 they made 37,230
-findings there, 23,869 of them `high`. About 4% were a real problem.
+The last four categories were checked against real code: loops, bundle size, DOM and caching. With that,
+every category has been. In 1.8.0 those four made about 65,000 findings in 51 open-source applications, and
+nearly all of them were wrong or did not matter. A default scan now makes 14 of them.
+
+The new rules were scored on repositories kept apart, against a bar set beforehand: a rule runs by default
+only if at least half of its findings there are real. One of the six new rules got there.
 
 ### Upgrading
 
-- **The `loop` rules no longer run in a default scan**, like the resource rules. Scores go
-  up, and a baseline made with an older version shows every loop finding as fixed.
-- **`--category loop` runs two new rules** instead of the old six. The old ones need
-  `--experimental`.
-- **`loop/chained-array-methods` is gone.** Its condition could never be true, so it never
-  reported anything.
+- **A default scan reports far less.** Scores go up, and a baseline made with an older version shows
+  most findings as fixed. Take a new baseline after upgrading.
+- **`loop`, `dom` and `caching` no longer run in a default scan**, like `resource`. Name the category to run
+  them. The five old loop rules need `--experimental`.
+- **These rule ids are gone.** Remove them from your configuration and your filters:
+
+  | Gone | Instead |
+  |---|---|
+  | `bundle/heavy-package-import`, `bundle/namespace-import` | `bundle/whole-library`, `bundle/icon-set-by-name` |
+  | `dom/manipulation-in-loop` | `dom/innerhtml-append-in-loop`, for `innerHTML +=` only |
+  | `dom/innerhtml-user-input`, `dom/document-write` | Nothing. Use a security scanner that follows the value |
+  | `caching/repeated-expensive-call` | `caching/repeated-query`, for database reads and `GET` requests only |
+  | `caching/api-without-cache` | Nothing |
+  | `loop/chained-array-methods` | Nothing. Its condition could never be true, so it never reported anything |
+
+- **The GitHub Action** runs the default rules, so it no longer comments on loops, DOM or caching. No rule in
+  those categories was `critical` except `dom/innerhtml-user-input`, which failed a build by default.
 
 ### Added
 
-- `loop/array-scan-in-loop`: a list searched from the start for every item of another
+- `bundle/whole-library`: all of lodash, validator, crypto-js, the default export of lodash-es, or every
+  CodeMirror language of `@uiw/codemirror-extensions-langs` is sent to the browser, and only a few parts
+  are used. One finding per library and application. It follows imports from the code that runs in a
+  browser, and leaves out what a build plugin or Next.js rewrites by itself. On 969 repositories kept
+  apart for scoring, 17 of its 28 findings were real.
+- `bundle/icon-set-by-name` (experimental): a whole icon set is sent because icons are looked up by name,
+  as in `Icons[name]`. Runs with `--category bundle`. 1 of 3 real.
+- `loop/array-scan-in-loop` (experimental): a list searched from the start for every item of another
   (`find`, `filter`, `some`, `includes`, `indexOf`, or an inner loop that only looks for a
   match).
-- `loop/accumulator-copy`: everything built so far copied again for every item
+- `loop/accumulator-copy` (experimental): everything built so far copied again for every item
   (`{ ...acc, [id]: x }`, `[...acc, x]`, `acc.concat(x)`).
 - Both report only where the file shows that the lists grow, such as rows from a database.
   On 25 applications kept apart for scoring they made 51 findings, and 24 were real (47%).
+- `dom/innerhtml-append-in-loop` (experimental): `x.innerHTML += ...` on the same element on every pass of a
+  loop, `forEach` included. 2 findings in 1,057 repositories kept apart, 0 real.
+- `caching/repeated-query` (experimental): the same database read or `GET` request twice in one run of a
+  function, with nothing in between that changes the answer. 2 of 13 real on 52 applications kept apart.
+  Nine of the others were tests, which it now recognises. That has not been scored again.
 - `--experimental` runs every experimental rule.
 
 ### Changed
@@ -41,6 +68,8 @@ findings there, 23,869 of them `high`. About 4% were a real problem.
 
 - Files with `accessor` fields (Lit) or Flow types are read. They were skipped without a
   word, by every rule: 762 files in the 71 repositories of the Loops story.
+- A scan no longer takes minutes on a generated file of a few megabytes. The old caching rule walked the
+  whole function again for every call in it.
 
 ## [1.8.0] - 2026-12-30
 
