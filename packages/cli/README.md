@@ -70,13 +70,32 @@ In the 51 applications, [a default scan's findings](https://github.com/liangk/em
 
 `code-evolution-lab mcp` is an [MCP](https://modelcontextprotocol.io) server. The scanner finds places, and the assistant does what the scanner can't: it reads the code around a finding, checks how much data there can be, and leaves alone what isn't worth changing.
 
+### Try it without an assistant
+
+The [MCP Inspector](https://github.com/modelcontextprotocol/inspector) shows the tools in your browser. There is nothing to configure. In your project:
+
+```bash
+npm install -g code-evolution-lab@latest
+npx -y @modelcontextprotocol/inspector code-evolution-lab mcp
+```
+
+1. Your browser opens. If it doesn't, open the whole address that the terminal shows, token included.
+2. Turn on the switch on the `code-evolution-lab` card, then open **Tools**.
+3. Choose `scan_project` and press **Execute Tool**. Each finding has an id in square brackets.
+4. Give an id to `get_finding` to see the code, what to check and a suggested fix.
+5. Change the code, then run `recheck`.
+
+Ctrl+C in the terminal stops it. The Inspector needs Node.js 22.19 or later. You only need it for this test. To remove the scanner again, run `npm uninstall -g code-evolution-lab`.
+
+### Connect your assistant
+
 In Claude Code, in your project:
 
 ```bash
-claude mcp add code-evolution-lab -- npx -y code-evolution-lab mcp
+claude mcp add code-evolution-lab -- npx -y code-evolution-lab@latest mcp
 ```
 
-On Windows, outside of WSL, put `cmd /c` before `npx`.
+On Windows, outside of WSL, put `cmd /c` before `npx`. Keep `@latest`: without it, `npx` runs an older version if you have one installed, and versions before 2.1 have no `mcp` command.
 
 For other clients, such as Cursor or Claude Desktop:
 
@@ -85,13 +104,15 @@ For other clients, such as Cursor or Claude Desktop:
   "mcpServers": {
     "code-evolution-lab": {
       "command": "npx",
-      "args": ["-y", "code-evolution-lab", "mcp", "--root", "/path/to/your/project"]
+      "args": ["-y", "code-evolution-lab@latest", "mcp", "--root", "/path/to/your/project"]
     }
   }
 }
 ```
 
 Then ask, for example: *Scan this project for performance problems, check each finding, and tell me which ones are worth fixing.*
+
+### Tools and limits
 
 | Tool | What it does |
 |---|---|
@@ -169,7 +190,7 @@ code-evolution-lab replay               # list the studies
 code-evolution-lab replay 04 --quick    # run one, with fewer trials
 ```
 
-Runs the original benchmarks of studies 01 to 05 on your machine. 01 and 05 need PostgreSQL. `--quick` shortens 02, 03 and 04. The other studies' benchmarks are in the [study repository](https://github.com/liangk/empirical-study/tree/main/studies).
+Runs the original benchmarks of studies 01 to 05 on your machine. From npm, only 03 and 04 work: 01, 02 and 05 need Express or Prisma, which this package doesn't install. Run those from a clone of [the repository](https://github.com/liangk/code-evolution-lab). 01 and 05 also need PostgreSQL. `--quick` shortens 02, 03 and 04. The other studies' benchmarks are in the [study repository](https://github.com/liangk/empirical-study/tree/main/studies).
 
 ## Rules
 

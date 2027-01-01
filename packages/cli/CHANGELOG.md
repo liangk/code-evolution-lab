@@ -5,7 +5,7 @@ All notable changes to `code-evolution-lab` and `@code-evolution/core-engine`.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.1.0] - Unreleased
+## [2.1.0] - 2027-01-01
 
 ### Added
 
