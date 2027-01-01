@@ -40,6 +40,10 @@ export {
   cachingRules,
 } from './rules';
 
+// How often each rule was right, and what to look up before acting on a finding
+export { getRuleEvidence } from './evidence';
+export type { RuleEvidence } from './evidence';
+
 // Schema analysis, exposed for study harnesses so corpus figures come from the
 // same implementation the CLI ships rather than a second parser that can drift.
 export { parseSchema, indexRuleMetrics, foreignKeyCoverage } from './rules/index-rules';

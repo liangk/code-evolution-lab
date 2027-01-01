@@ -1,6 +1,6 @@
 {
   "name": "code-evolution-lab",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Evolution-Aware Static Analysis — empirical software diagnostics as code",
   "repository": {
     "type": "git",
@@ -20,6 +20,7 @@
   },
   "scripts": {
     "build": "tsc",
+    "test": "node --test test/mcp.test.mjs",
     "dev": "tsc --watch",
     "start": "node bin/code-evolution-lab.js",
     "prepack": "npm --prefix .. run build:core && npm --prefix .. run build:replay && npm run build && node scripts/bundle-workspace-deps.js",
@@ -30,10 +31,14 @@
     "@babel/parser": "^7.28.5",
     "@babel/traverse": "^7.28.5",
     "@babel/types": "^7.28.5",
-    "@code-evolution/core-engine": "2.0.0",
+    "@code-evolution/core-engine": "2.1.0",
     "@code-evolution/replay": "1.3.0",
     "commander": "^12.1.0",
     "glob": "^10.3.0"
+  },
+  "optionalDependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
+    "zod": "^4.2.0"
   },
   "bundledDependencies": [
     "@code-evolution/core-engine",
@@ -54,7 +59,12 @@
     "diagnostics",
     "code-evolution",
     "linter",
-    "best-practices"
+    "best-practices",
+    "mcp",
+    "mcp-server",
+    "n-plus-one",
+    "redos",
+    "prisma"
   ],
   "license": "MIT"
 }

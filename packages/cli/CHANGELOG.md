@@ -5,6 +5,22 @@ All notable changes to `code-evolution-lab` and `@code-evolution/core-engine`.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - Unreleased
+
+### Added
+
+- **`code-evolution-lab mcp`: an MCP server**, so that an AI assistant can use the scanner. It has four tools: `scan_project`,
+  `get_finding`, `recheck` and `list_rules`. With every finding the assistant gets how often the rule was right on other
+  projects, and the question to answer from the code before it changes anything. The server only reads, only inside the
+  project, and runs on your machine. It needs Node.js 20, and the MCP SDK as an optional dependency. The rest still
+  runs on Node.js 18.
+- `getRuleEvidence(ruleId)` in core-engine: the same scores and questions, for your own tools.
+
+### Fixed
+
+- `n1/query-in-loop` took `Prisma.raw()` for a query when it was returned from a callback. It only makes a piece of SQL.
+  There were 6 such findings in 103 applications, one of them `critical`.
+
 ## [2.0.0] - 2027-01-01
 
 **A rule now runs by default only if at least half of its findings are real, on applications that it was not tuned on.**

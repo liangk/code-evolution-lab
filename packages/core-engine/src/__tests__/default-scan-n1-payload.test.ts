@@ -27,6 +27,7 @@ describe('n1/query-in-loop in a default scan', () => {
     ['a query for a block of rows', 'for (const x of items) { await prisma.tag.createMany({ data: x.tags }); }', ['named only']],
     ['a round that waits for a request', 'for (const x of items) { const r = await fetch(x.url); await prisma.page.update({ where: { id: x.id }, data: { ok: r.ok } }); }', ['named only']],
     ['a loop that follows a chain', 'let id = items; while (id) { const p = await prisma.page.findUnique({ where: { id } }); id = p.parentId; }', ['named only']],
+    ['Prisma.raw(), returned from a callback', 'const parts = formats.map((f) => Prisma.raw(`mf."format" = \'${f}\'`)); const more = filters.map((f) => { return Prisma.raw(f.operator); });', []],
     ['raw() as a piece of a query', 'for (const x of items) { q = q.orderByRaw(knex.raw("??", [x])); }', []],
     ['a MongoDB bulk operation', 'items.forEach(x => { bulk.find({ _id: x.id }).upsert().updateOne(x); });', []],
     ['IndexedDB', 'await Promise.all(items.map(id => trx.objectStore("index").delete(id)));', []],

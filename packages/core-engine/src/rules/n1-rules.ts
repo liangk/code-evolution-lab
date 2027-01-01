@@ -565,6 +565,8 @@ function takesAList(callExpr: any): boolean {
 function isOnlyBuilt(call: CandidateCall): boolean {
   // /^a/.exec(path)
   if (call.node.callee?.object?.type === 'RegExpLiteral') return true;
+  // `Prisma.raw()` and Drizzle's `sql.raw()` make a piece of SQL, also when the piece is returned from a callback.
+  if (call.method === 'raw' && /^(Prisma|sql)$/.test(call.node.callee?.object?.name ?? '')) return true;
   if (call.waitedFor) return false;
   if (call.method === 'raw') return true;
   if (/^(bulk|bulkOp|bulkOps|batch)$/i.test(rootIdentifierName(call.node.callee?.object) ?? '')) return true;

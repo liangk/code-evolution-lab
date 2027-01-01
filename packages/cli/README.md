@@ -12,7 +12,7 @@ So a finding is a place to look. It is not a proven problem, and [the table belo
 npx code-evolution-lab analyze .
 ```
 
-It runs on your machine and needs Node.js 18 or later.
+It runs on your machine and needs Node.js 18 or later. AI assistants can use it too, through the [MCP server](#use-it-from-an-ai-assistant) that is new in 2.1.
 
 ## What's new in 2.0
 
@@ -66,6 +66,46 @@ Single findings can be left out too. Blocking I/O reports only the calls that a 
 
 In the 51 applications, [a default scan's findings](https://github.com/liangk/empirical-study/blob/main/stories/07-redos/results/default-scan.json) are 35% N+1 queries, 28% large payloads, 17% missing indexes, 8% blocking I/O and 8% ReDoS. Memory leaks are 2% and bundle size is 1%.
 
+## Use it from an AI assistant
+
+`code-evolution-lab mcp` is an [MCP](https://modelcontextprotocol.io) server. The scanner finds places, and the assistant does what the scanner can't: it reads the code around a finding, checks how much data there can be, and leaves alone what isn't worth changing.
+
+In Claude Code, in your project:
+
+```bash
+claude mcp add code-evolution-lab -- npx -y code-evolution-lab mcp
+```
+
+On Windows, outside of WSL, put `cmd /c` before `npx`.
+
+For other clients, such as Cursor or Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "code-evolution-lab": {
+      "command": "npx",
+      "args": ["-y", "code-evolution-lab", "mcp", "--root", "/path/to/your/project"]
+    }
+  }
+}
+```
+
+Then ask, for example: *Scan this project for performance problems, check each finding, and tell me which ones are worth fixing.*
+
+| Tool | What it does |
+|---|---|
+| `scan_project` | Scans the project or a directory in it. Lists the findings by rule, with how often that rule was right and what to check first |
+| `get_finding` | Shows one finding: the code, the reason, the check, and a suggested fix if there is one |
+| `recheck` | Scans again after a change: what is gone, what is new, what is still there |
+| `list_rules` | All rules with their scores |
+
+- **It doesn't change files.** The assistant makes the changes, with the permissions you give it. The server only reads, and only inside the project.
+- **Nothing is sent anywhere by the server.** But what a tool returns includes your code, and your assistant may send that to its model, like any file it reads.
+- **A finding that's gone isn't a tested fix.** Run your tests.
+- We haven't measured yet how well assistants answer the checks. Look at what they skip, too.
+- It needs Node.js 20 or later. A very large project takes up to a minute to scan.
+
 ## Commands
 
 ### `analyze`
@@ -113,6 +153,14 @@ code-evolution-lab compare [paths...]   # scan again and show what is new and wh
 ```
 
 Use the same paths for both. A finding is recognised by its file, line and title, so one that moves to another line shows up as gone and as new. After an upgrade take a new baseline, because the rules change between versions and `compare` would show that as changes in your code.
+
+### `mcp`
+
+```bash
+code-evolution-lab mcp [--root <dir>]
+```
+
+Starts the [MCP server](#use-it-from-an-ai-assistant). A client starts it for you. `--root` is the project to scan, and the only folder the server reads (default: the current directory).
 
 ### `replay`
 

@@ -43,6 +43,15 @@ These are samples, so the true share can be more than ten points off. The rules 
 
 If you show findings to other people, show this too. A list where half is wrong is useful to someone who knows it, and a waste of time to someone who doesn't.
 
+The same numbers are in the package, with the question that decides whether a finding is worth changing:
+
+```ts
+import { getRuleEvidence } from '@code-evolution/core-engine';
+
+getRuleEvidence('n1/query-in-loop');
+// { real: 42, scored: 80, scope: 'rule', check: 'How many rounds can the loop make? …' }
+```
+
 ## Scan a project
 
 ```typescript

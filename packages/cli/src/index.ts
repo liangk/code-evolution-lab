@@ -1,6 +1,7 @@
 import { Command } from 'commander';
 import { analyzeCommand } from './commands/analyze';
 import { baselineCommand } from './commands/baseline';
+import { mcpCommand } from './commands/mcp';
 import { replayCommand } from './commands/replay';
 import packageJson from '../package.json';
 
@@ -84,6 +85,16 @@ Examples:
 `)
   .option('-o, --output <dir>', 'Output directory', '.codeevolution')
   .action((paths, opts) => baselineCommand('compare', paths, opts));
+
+program
+  .command('mcp')
+  .description('Serve the scanner to an AI assistant over the Model Context Protocol (stdio, read-only)')
+  .addHelpText('after', `
+An MCP client starts this command itself. In Claude Code:
+  $ claude mcp add code-evolution-lab -- npx -y code-evolution-lab mcp
+`)
+  .option('--root <dir>', 'The project to scan, and the only folder the server reads (default: current directory)')
+  .action(mcpCommand);
 
 program
   .command('replay [study]')
