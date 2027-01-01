@@ -5,6 +5,18 @@ All notable changes to `code-evolution-lab` and `@code-evolution/core-engine`.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] - 2027-01-01
+
+### Fixed
+
+- `replay 01`, `02` and `05` need Prisma or Express, which the npm package doesn't install, and stopped with an error about a
+  missing module. They now say what is missing and how to run them from a clone. 03 and 04 work from npm.
+
+### Documentation
+
+- README: how to try the MCP server in the browser with MCP Inspector. The assistant setup uses `@latest`, so that `npx`
+  doesn't run an older installed version, which has no `mcp` command.
+
 ## [2.1.0] - 2027-01-01
 
 ### Added

@@ -1,6 +1,6 @@
 {
   "name": "@code-evolution/packages",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Code Evolution Lab Packages — CLI, replay, and core engine",
   "private": true,
   "workspaces": [

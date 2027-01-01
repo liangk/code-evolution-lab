@@ -288,6 +288,6 @@ code-evolution-lab --version
 - The CLI depends on the published `core-engine` and contains the internal `replay` workspace
 - For monorepo setup, consider using workspaces or lerna
 - DB-backed replays (01, 05) require PostgreSQL running locally
-- Self-contained replays (02, 03, 04) have no external dependencies beyond Node.js
+- From npm only 03 and 04 run; 01, 02 and 05 need Prisma or Express and run from a clone
 - All prompts default to sensible values (press Enter to accept)
 - Seed script creates realistic dataset sizes for meaningful benchmarks
