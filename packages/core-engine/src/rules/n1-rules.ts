@@ -30,6 +30,17 @@
  *   - Drivers that stage writes and commit once (Firestore, DynamoDB) are
  *     skipped for transaction/batch receivers.
  *
+ * Stage 2 asked a second question, whether the finding is worth changing. A default scan leaves these out, and
+ * `--category n1` still has them (`experimental` on the issue):
+ *
+ *   - Migrations, seeds, scripts, tests and developer tools (`NOT_PRODUCT_PATH`).
+ *   - Loops over a list that is written out in the code: the rounds are as many as the source says.
+ *   - `while` loops, which mostly follow a chain: the next query needs the answer to the last one.
+ *   - Queries that already take a list, one per block of rows (`createMany`, `$in: ids`).
+ *   - Rounds that do slow work of their own (an HTTP request, a file, a queue) and record the result.
+ *
+ * Browser stores (IndexedDB, Minimongo) and builders that send nothing (`sql.raw()`) are not queries, and are not reported.
+ *
  * Changing any list or veto here — or in the shared module — changes published
  * study results. The reduced corpus cases are in
  * `__tests__/n1-rules.test.ts`; keep them in sync with the study repository.
@@ -49,6 +60,23 @@ import {
 
 const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
 
+const NOT_PRODUCT_PATH = new RegExp([
+  String.raw`(^|/)(tests?|__tests__|specs?|__mocks__|__fixtures__|fixtures|mocks?|cypress|playwright|e2e|integration-tests|test-?utils?|testing)(/|$)`,
+  String.raw`\.(test|spec|e2e-spec|stories|integration)\.\w+$|(^|/)(__integration__|__e2e__)/`,
+  String.raw`(^|/)reset-db\.\w+$|(^|/)test[-_][\w-]*\.\w+$`,
+  String.raw`(^|/)([\w-]*migrations?|alterations|upgrades?|upgrade-[^/]*|seeds?|seeders?)(/|$)`,
+  String.raw`[.-]seeds?\.\w+$|(^|/)(migrate|migration|upgrade|seed)[-\w]*\.\w+$`,
+  String.raw`(^|/)(scripts?|\.scripts|bin|tools?|debug|codemods?|benchmarks?|examples?|samples?|demos?|playground|references|vendor)(/|$)`,
+].join('|'), 'i');
+
+const BROWSER_FILE = /(^|\/)(client|frontend|browser|components)\/.*\.[jt]sx?$/i;
+
+/** Rounds that wait for one of these are not waiting for the query. */
+const ITEM_WORK = /^(fetch|axios|got|request|sleep|delay|setTimeout|upload\w*|download\w*|enqueue\w*|publish\w*|send\w*|dispatch\w*|trigger\w*|emit\w*|putObject|readFile|writeFile|unlink|rename|copyFile|mkdir|rm|stream\w*|generate(Text|Object)\w*|invoke|render\w*|compress\w*|resize\w*|transcode\w*|sync[A-Z]\w*|process[A-Z]\w*|run[A-Z]\w*|import[A-Z]\w*|export[A-Z]\w*)$/;
+
+/** Queries that take a list of rows or keys: one of them per round is a block, not a row. */
+const LIST_METHODS = new Set(['createMany', 'bulkCreate', 'insertMany', 'bulkWrite', 'aggregate', 'groupBy']);
+
 /** Helpers that split a collection into fixed-size batches. */
 const BATCH_PRODUCERS = /^(chunk|chunked|chunks|batch|batched|batches|partition|paginate|splitIntoChunks|toChunks)$/i;
 
@@ -67,6 +95,10 @@ interface LoopInfo {
   scanRanges: Array<[number, number]>;
   itemName: string | null;
   isBatch: boolean;
+  /** The items are written out in the code. */
+  fixedList: boolean;
+  /** Each round waits for slow work on its item. */
+  itemWork: boolean;
 }
 
 interface CandidateCall {
@@ -75,12 +107,18 @@ interface CandidateCall {
   start: number;
   end: number;
   promiseContext: boolean;
+  /** Awaited, returned, or an item of a list of promises. */
+  waitedFor: boolean;
   fallbackChainExit: boolean;
 }
 
 interface FileFacts extends DbContext {
   /** Names holding pre-chunked batches, from chunk()/batched()/... */
   batchVars: Set<string>;
+  /** Names of lists written out in this file: `const TABLES = ['a', 'b']`. */
+  literalLists: Set<string>;
+  /** The file runs in a browser, where a query goes to a local store or a hosted API. */
+  isBrowserFile: boolean;
   /** True when the file uses a driver that stages writes and commits once. */
   hasStagedWriteDriver: boolean;
 }
@@ -141,6 +179,8 @@ function containsPaginationArguments(node: any): boolean {
 
 function collectFileFacts(ast: any): FileFacts {
   const batchVars = new Set<string>();
+  const literalLists = new Set<string>();
+  const pushedTo = new Set<string>();
   let hasStagedWriteDriver = false;
 
   traverse(ast, {
@@ -150,9 +190,16 @@ function collectFileFacts(ast: any): FileFacts {
       if (STAGED_WRITE_DRIVER.test(path.node.source?.value ?? '')) hasStagedWriteDriver = true;
     },
 
+    // A list that starts empty or short and is filled later is not written out.
+    CallExpression(path: any) {
+      const callee = path.node.callee;
+      if (['push', 'unshift', 'splice'].includes(callee?.property?.name) && callee.object?.type === 'Identifier') pushedTo.add(callee.object.name);
+    },
+
     VariableDeclarator(path: any) {
       const id = path.node.id;
       let init = path.node.init;
+      if (id?.type === 'Identifier' && isWrittenOut(init, literalLists)) literalLists.add(id.name);
       if (init?.type === 'AwaitExpression') init = init.argument;
       if (init?.type !== 'CallExpression') return;
 
@@ -170,7 +217,42 @@ function collectFileFacts(ast: any): FileFacts {
     },
   });
 
-  return { ...collectDbContext(ast), batchVars, hasStagedWriteDriver };
+  pushedTo.forEach(name => literalLists.delete(name));
+  return { ...collectDbContext(ast), batchVars, literalLists, hasStagedWriteDriver, isBrowserFile: false };
+}
+
+/** `['a', 'b']`, `[{ ... }]`, `[...] as const`, `Object.keys(SOME_ENUM)`, or the name of one. A spread can hold anything. */
+function isWrittenOut(node: any, known: Set<string>): boolean {
+  while (node?.type?.startsWith('TS') && node.expression) node = node.expression;
+  if (node?.type === 'Identifier') return known.has(node.name) || /^[A-Z][A-Z0-9_]+$/.test(node.name);
+  if (node?.type === 'ArrayExpression') return node.elements.length > 0 && node.elements.every((e: any) => e && e.type !== 'SpreadElement');
+  if (node?.type === 'CallExpression' && node.callee?.object?.name === 'Object') {
+    const arg = node.arguments?.[0];
+    return arg?.type === 'Identifier' && /^[A-Z]/.test(arg.name);
+  }
+  return false;
+}
+
+/** True when a round awaits work that takes longer than a query: `await fetch(item.url)`. */
+function waitsForItemWork(body: any): boolean {
+  let found = false;
+  const walk = (node: any, awaited: boolean): void => {
+    if (!node || typeof node !== 'object' || found) return;
+    if (node.type === 'CallExpression') {
+      const name = node.callee?.property?.name ?? node.callee?.name;
+      if (awaited && typeof name === 'string' && ITEM_WORK.test(name)) { found = true; return; }
+      if (awaited && ['axios', 'got', 'fs', 'fsPromises', 's3', 'stripe'].includes(rootIdentifierName(node.callee?.object) ?? '')) { found = true; return; }
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key.endsWith('Comments')) continue;
+      const value = node[key];
+      const now = node.type === 'AwaitExpression' || node.type === 'ReturnStatement' || (awaited && node.type !== 'BlockStatement' && !/Function/.test(node.type) && key !== 'arguments');
+      if (Array.isArray(value)) value.forEach(v => walk(v, now));
+      else if (value && typeof value.type === 'string') walk(value, now);
+    }
+  };
+  walk(body, false);
+  return found;
 }
 
 // ---------------------------------------------------------------------------
@@ -252,7 +334,7 @@ function isBatchLoop(node: any, kind: LoopKind, batchVars: Set<string>): boolean
   return false;
 }
 
-function collectLoops(ast: any, batchVars: Set<string>): LoopInfo[] {
+function collectLoops(ast: any, batchVars: Set<string>, literalLists: Set<string>): LoopInfo[] {
   const loops: LoopInfo[] = [];
 
   const push = (node: any, kind: LoopKind): void => {
@@ -270,6 +352,8 @@ function collectLoops(ast: any, batchVars: Set<string>): LoopInfo[] {
         .map((n: any) => [n.start, n.end] as [number, number]),
       itemName: iterationVariable(node, kind),
       isBatch: isBatchLoop(node, kind, batchVars),
+      fixedList: isWrittenOut(kind === 'forEach' ? node.callee?.object : node.right, literalLists),
+      itemWork: scanNodesOf(node, kind).some(waitsForItemWork),
     });
   };
 
@@ -353,6 +437,7 @@ function collectCandidateCalls(ast: any): CandidateCall[] {
         start: node.start,
         end: node.end,
         promiseContext: PROMISE_CONTEXT.has(path.parent?.type ?? ''),
+        waitedFor: ['AwaitExpression', 'ReturnStatement', 'ArrowFunctionExpression', 'YieldExpression', 'ArrayExpression'].includes(path.parent?.type),
         fallbackChainExit: isFallbackChainExit(path),
       });
     },
@@ -447,6 +532,57 @@ function queryConsumesWholeItem(callExpr: any, itemName: string | null): boolean
   return found;
 }
 
+/** `{ $in: ids }`, `{ in: ids }`, `whereIn('id', ids)`, `In(ids)`: the round already asks for a block of rows. */
+function takesAList(callExpr: any): boolean {
+  let found = false;
+  const walk = (node: any, depth: number): void => {
+    if (!node || typeof node !== 'object' || found || depth > 14) return;
+    if (/Function/.test(node.type ?? '')) return;
+    if (node.type === 'ObjectProperty') {
+      const key = node.key?.name ?? node.key?.value;
+      // A written-out list is a category (`status: { in: ['open'] }`), not a block of rows.
+      if ((key === 'in' || key === '$in') && node.value?.type !== 'ArrayExpression') { found = true; return; }
+    }
+    if (node.type === 'CallExpression') {
+      const name = node.callee?.name ?? node.callee?.property?.name;
+      if ((name === 'whereIn' || name === 'In' || name === 'inArray') && node.arguments?.[node.arguments.length - 1]?.type !== 'ArrayExpression') { found = true; return; }
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key.endsWith('Comments')) continue;
+      const value = node[key];
+      if (Array.isArray(value)) value.forEach(v => walk(v, depth + 1));
+      else if (value && typeof value.type === 'string') walk(value, depth + 1);
+    }
+  };
+  walk(callExpr, 0);
+  return found;
+}
+
+/**
+ * Calls that send nothing: `knex.raw('??', [name])` as a piece of a larger query, `bulk.find(q).upsert()` on a MongoDB
+ * bulk operation, and `model.get('title')`, which reads a field of a loaded record.
+ */
+function isOnlyBuilt(call: CandidateCall): boolean {
+  // /^a/.exec(path)
+  if (call.node.callee?.object?.type === 'RegExpLiteral') return true;
+  if (call.waitedFor) return false;
+  if (call.method === 'raw') return true;
+  if (/^(bulk|bulkOp|bulkOps|batch)$/i.test(rootIdentifierName(call.node.callee?.object) ?? '')) return true;
+  return call.method === 'get' && (!call.promiseContext || call.node.arguments?.[0]?.type === 'StringLiteral');
+}
+
+/** IndexedDB: `trx.objectStore('x').delete(id)`. Nothing leaves the browser. */
+function isLocalStore(callExpr: any, facts: FileFacts): boolean {
+  let node = callExpr.callee?.object;
+  for (let depth = 0; node && depth < 8; depth++) {
+    if (node.type === 'CallExpression') {
+      if (node.callee?.property?.name === 'objectStore') return true;
+      node = node.callee;
+    } else node = node.type === 'MemberExpression' ? node.object : null;
+  }
+  return facts.isBrowserFile;
+}
+
 /**
  * Firestore and friends stage writes on a transaction/batch object and commit
  * once, so `transaction.delete(ref)` is not a round trip per item. The
@@ -471,14 +607,18 @@ function severityFor(queryCount: number): Severity {
 
 function detectN1Issues(filePath: string, content: string, ast: any): DiagnosticIssue[] {
   if (!ast) return [];
+  const path = filePath.replace(/\\/g, '/');
 
   try {
     const facts = collectFileFacts(ast);
-    const loops = collectLoops(ast, facts.batchVars);
+    facts.isBrowserFile = BROWSER_FILE.test(path) || /from ['"](dexie|idb|react|vue|meteor\/templating)['"]/.test(content);
+    const loops = collectLoops(ast, facts.batchVars, facts.literalLists);
     if (loops.length === 0) return [];
 
     const candidates = collectCandidateCalls(ast);
     const byLoop = new Map<LoopInfo, string[]>();
+    /** Loops with a query that is worth batching, as far as the code says. */
+    const worthIt = new Set<LoopInfo>();
 
     for (const call of candidates) {
       // Attribute the call to the innermost loop whose per-iteration body
@@ -497,15 +637,18 @@ function detectN1Issues(filePath: string, content: string, ast: any): Diagnostic
       if (isDefinitelyNotADatabaseCall(call.node, call.method, facts)) continue;
       if (isBulkOperation(call.node, facts.collectionVars)) continue;
       if (queryConsumesWholeItem(call.node, owner.itemName)) continue;
+      if (isLocalStore(call.node, facts) || isOnlyBuilt(call)) continue;
 
       const orm = classifyForLoop(call, facts);
       if (!orm) continue;
 
+      if (owner.kind !== 'while' && !owner.fixedList && !owner.itemWork && !LIST_METHODS.has(call.method) && !takesAList(call.node)) worthIt.add(owner);
       const list = byLoop.get(owner);
       if (list) list.push(`${orm}.${call.method}()`);
       else byLoop.set(owner, [`${orm}.${call.method}()`]);
     }
 
+    const product = !NOT_PRODUCT_PATH.test(path);
     const issues: DiagnosticIssue[] = [];
     for (const [loop, queries] of byLoop) {
       const severity = severityFor(queries.length);
@@ -528,6 +671,7 @@ function detectN1Issues(filePath: string, content: string, ast: any): Diagnostic
         studyReference: 'Study 01',
         empiricalSpeedup: '98\u00d7 at 1,000 items on a 5ms round trip',
         confidence: 0.85,
+        ...(product && worthIt.has(loop) ? {} : { experimental: true as const }),
       });
     }
 

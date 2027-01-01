@@ -6736,6 +6736,17 @@ exports.memoryRules = [
  *   - Drivers that stage writes and commit once (Firestore, DynamoDB) are
  *     skipped for transaction/batch receivers.
  *
+ * Stage 2 asked a second question, whether the finding is worth changing. A default scan leaves these out, and
+ * `--category n1` still has them (`experimental` on the issue):
+ *
+ *   - Migrations, seeds, scripts, tests and developer tools (`NOT_PRODUCT_PATH`).
+ *   - Loops over a list that is written out in the code: the rounds are as many as the source says.
+ *   - `while` loops, which mostly follow a chain: the next query needs the answer to the last one.
+ *   - Queries that already take a list, one per block of rows (`createMany`, `$in: ids`).
+ *   - Rounds that do slow work of their own (an HTTP request, a file, a queue) and record the result.
+ *
+ * Browser stores (IndexedDB, Minimongo) and builders that send nothing (`sql.raw()`) are not queries, and are not reported.
+ *
  * Changing any list or veto here — or in the shared module — changes published
  * study results. The reduced corpus cases are in
  * `__tests__/n1-rules.test.ts`; keep them in sync with the study repository.
@@ -6748,6 +6759,19 @@ exports.n1Rules = void 0;
 const traverse_1 = __importDefault(__nccwpck_require__(8254));
 const db_call_heuristics_1 = __nccwpck_require__(7601);
 const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
+const NOT_PRODUCT_PATH = new RegExp([
+    String.raw `(^|/)(tests?|__tests__|specs?|__mocks__|__fixtures__|fixtures|mocks?|cypress|playwright|e2e|integration-tests|test-?utils?|testing)(/|$)`,
+    String.raw `\.(test|spec|e2e-spec|stories|integration)\.\w+$|(^|/)(__integration__|__e2e__)/`,
+    String.raw `(^|/)reset-db\.\w+$|(^|/)test[-_][\w-]*\.\w+$`,
+    String.raw `(^|/)([\w-]*migrations?|alterations|upgrades?|upgrade-[^/]*|seeds?|seeders?)(/|$)`,
+    String.raw `[.-]seeds?\.\w+$|(^|/)(migrate|migration|upgrade|seed)[-\w]*\.\w+$`,
+    String.raw `(^|/)(scripts?|\.scripts|bin|tools?|debug|codemods?|benchmarks?|examples?|samples?|demos?|playground|references|vendor)(/|$)`,
+].join('|'), 'i');
+const BROWSER_FILE = /(^|\/)(client|frontend|browser|components)\/.*\.[jt]sx?$/i;
+/** Rounds that wait for one of these are not waiting for the query. */
+const ITEM_WORK = /^(fetch|axios|got|request|sleep|delay|setTimeout|upload\w*|download\w*|enqueue\w*|publish\w*|send\w*|dispatch\w*|trigger\w*|emit\w*|putObject|readFile|writeFile|unlink|rename|copyFile|mkdir|rm|stream\w*|generate(Text|Object)\w*|invoke|render\w*|compress\w*|resize\w*|transcode\w*|sync[A-Z]\w*|process[A-Z]\w*|run[A-Z]\w*|import[A-Z]\w*|export[A-Z]\w*)$/;
+/** Queries that take a list of rows or keys: one of them per round is a block, not a row. */
+const LIST_METHODS = new Set(['createMany', 'bulkCreate', 'insertMany', 'bulkWrite', 'aggregate', 'groupBy']);
 /** Helpers that split a collection into fixed-size batches. */
 const BATCH_PRODUCERS = /^(chunk|chunked|chunks|batch|batched|batches|partition|paginate|splitIntoChunks|toChunks)$/i;
 const STAGED_WRITE_DRIVER = /(firebase|firestore|@google-cloud\/firestore|dynamodb|@aws-sdk\/lib-dynamodb)/i;
@@ -6813,6 +6837,8 @@ function containsPaginationArguments(node) {
 // ---------------------------------------------------------------------------
 function collectFileFacts(ast) {
     const batchVars = new Set();
+    const literalLists = new Set();
+    const pushedTo = new Set();
     let hasStagedWriteDriver = false;
     (0, traverse_1.default)(ast, {
         noScope: true,
@@ -6820,9 +6846,17 @@ function collectFileFacts(ast) {
             if (STAGED_WRITE_DRIVER.test(path.node.source?.value ?? ''))
                 hasStagedWriteDriver = true;
         },
+        // A list that starts empty or short and is filled later is not written out.
+        CallExpression(path) {
+            const callee = path.node.callee;
+            if (['push', 'unshift', 'splice'].includes(callee?.property?.name) && callee.object?.type === 'Identifier')
+                pushedTo.add(callee.object.name);
+        },
         VariableDeclarator(path) {
             const id = path.node.id;
             let init = path.node.init;
+            if (id?.type === 'Identifier' && isWrittenOut(init, literalLists))
+                literalLists.add(id.name);
             if (init?.type === 'AwaitExpression')
                 init = init.argument;
             if (init?.type !== 'CallExpression')
@@ -6839,7 +6873,53 @@ function collectFileFacts(ast) {
             }
         },
     });
-    return { ...(0, db_call_heuristics_1.collectDbContext)(ast), batchVars, hasStagedWriteDriver };
+    pushedTo.forEach(name => literalLists.delete(name));
+    return { ...(0, db_call_heuristics_1.collectDbContext)(ast), batchVars, literalLists, hasStagedWriteDriver, isBrowserFile: false };
+}
+/** `['a', 'b']`, `[{ ... }]`, `[...] as const`, `Object.keys(SOME_ENUM)`, or the name of one. A spread can hold anything. */
+function isWrittenOut(node, known) {
+    while (node?.type?.startsWith('TS') && node.expression)
+        node = node.expression;
+    if (node?.type === 'Identifier')
+        return known.has(node.name) || /^[A-Z][A-Z0-9_]+$/.test(node.name);
+    if (node?.type === 'ArrayExpression')
+        return node.elements.length > 0 && node.elements.every((e) => e && e.type !== 'SpreadElement');
+    if (node?.type === 'CallExpression' && node.callee?.object?.name === 'Object') {
+        const arg = node.arguments?.[0];
+        return arg?.type === 'Identifier' && /^[A-Z]/.test(arg.name);
+    }
+    return false;
+}
+/** True when a round awaits work that takes longer than a query: `await fetch(item.url)`. */
+function waitsForItemWork(body) {
+    let found = false;
+    const walk = (node, awaited) => {
+        if (!node || typeof node !== 'object' || found)
+            return;
+        if (node.type === 'CallExpression') {
+            const name = node.callee?.property?.name ?? node.callee?.name;
+            if (awaited && typeof name === 'string' && ITEM_WORK.test(name)) {
+                found = true;
+                return;
+            }
+            if (awaited && ['axios', 'got', 'fs', 'fsPromises', 's3', 'stripe'].includes((0, db_call_heuristics_1.rootIdentifierName)(node.callee?.object) ?? '')) {
+                found = true;
+                return;
+            }
+        }
+        for (const key of Object.keys(node)) {
+            if (key === 'loc' || key.endsWith('Comments'))
+                continue;
+            const value = node[key];
+            const now = node.type === 'AwaitExpression' || node.type === 'ReturnStatement' || (awaited && node.type !== 'BlockStatement' && !/Function/.test(node.type) && key !== 'arguments');
+            if (Array.isArray(value))
+                value.forEach(v => walk(v, now));
+            else if (value && typeof value.type === 'string')
+                walk(value, now);
+        }
+    };
+    walk(body, false);
+    return found;
 }
 // ---------------------------------------------------------------------------
 // Pass B — loops
@@ -6914,7 +6994,7 @@ function isBatchLoop(node, kind, batchVars) {
     }
     return false;
 }
-function collectLoops(ast, batchVars) {
+function collectLoops(ast, batchVars, literalLists) {
     const loops = [];
     const push = (node, kind) => {
         if (!hasRange(node))
@@ -6933,6 +7013,8 @@ function collectLoops(ast, batchVars) {
                 .map((n) => [n.start, n.end]),
             itemName: iterationVariable(node, kind),
             isBatch: isBatchLoop(node, kind, batchVars),
+            fixedList: isWrittenOut(kind === 'forEach' ? node.callee?.object : node.right, literalLists),
+            itemWork: scanNodesOf(node, kind).some(waitsForItemWork),
         });
     };
     (0, traverse_1.default)(ast, {
@@ -7013,6 +7095,7 @@ function collectCandidateCalls(ast) {
                 start: node.start,
                 end: node.end,
                 promiseContext: PROMISE_CONTEXT.has(path.parent?.type ?? ''),
+                waitedFor: ['AwaitExpression', 'ReturnStatement', 'ArrowFunctionExpression', 'YieldExpression', 'ArrayExpression'].includes(path.parent?.type),
                 fallbackChainExit: isFallbackChainExit(path),
             });
         },
@@ -7108,6 +7191,72 @@ function queryConsumesWholeItem(callExpr, itemName) {
     (callExpr.arguments ?? []).forEach((arg) => walk(arg, 0));
     return found;
 }
+/** `{ $in: ids }`, `{ in: ids }`, `whereIn('id', ids)`, `In(ids)`: the round already asks for a block of rows. */
+function takesAList(callExpr) {
+    let found = false;
+    const walk = (node, depth) => {
+        if (!node || typeof node !== 'object' || found || depth > 14)
+            return;
+        if (/Function/.test(node.type ?? ''))
+            return;
+        if (node.type === 'ObjectProperty') {
+            const key = node.key?.name ?? node.key?.value;
+            // A written-out list is a category (`status: { in: ['open'] }`), not a block of rows.
+            if ((key === 'in' || key === '$in') && node.value?.type !== 'ArrayExpression') {
+                found = true;
+                return;
+            }
+        }
+        if (node.type === 'CallExpression') {
+            const name = node.callee?.name ?? node.callee?.property?.name;
+            if ((name === 'whereIn' || name === 'In' || name === 'inArray') && node.arguments?.[node.arguments.length - 1]?.type !== 'ArrayExpression') {
+                found = true;
+                return;
+            }
+        }
+        for (const key of Object.keys(node)) {
+            if (key === 'loc' || key.endsWith('Comments'))
+                continue;
+            const value = node[key];
+            if (Array.isArray(value))
+                value.forEach(v => walk(v, depth + 1));
+            else if (value && typeof value.type === 'string')
+                walk(value, depth + 1);
+        }
+    };
+    walk(callExpr, 0);
+    return found;
+}
+/**
+ * Calls that send nothing: `knex.raw('??', [name])` as a piece of a larger query, `bulk.find(q).upsert()` on a MongoDB
+ * bulk operation, and `model.get('title')`, which reads a field of a loaded record.
+ */
+function isOnlyBuilt(call) {
+    // /^a/.exec(path)
+    if (call.node.callee?.object?.type === 'RegExpLiteral')
+        return true;
+    if (call.waitedFor)
+        return false;
+    if (call.method === 'raw')
+        return true;
+    if (/^(bulk|bulkOp|bulkOps|batch)$/i.test((0, db_call_heuristics_1.rootIdentifierName)(call.node.callee?.object) ?? ''))
+        return true;
+    return call.method === 'get' && (!call.promiseContext || call.node.arguments?.[0]?.type === 'StringLiteral');
+}
+/** IndexedDB: `trx.objectStore('x').delete(id)`. Nothing leaves the browser. */
+function isLocalStore(callExpr, facts) {
+    let node = callExpr.callee?.object;
+    for (let depth = 0; node && depth < 8; depth++) {
+        if (node.type === 'CallExpression') {
+            if (node.callee?.property?.name === 'objectStore')
+                return true;
+            node = node.callee;
+        }
+        else
+            node = node.type === 'MemberExpression' ? node.object : null;
+    }
+    return facts.isBrowserFile;
+}
 /**
  * Firestore and friends stage writes on a transaction/batch object and commit
  * once, so `transaction.delete(ref)` is not a round trip per item. The
@@ -7132,13 +7281,17 @@ function severityFor(queryCount) {
 function detectN1Issues(filePath, content, ast) {
     if (!ast)
         return [];
+    const path = filePath.replace(/\\/g, '/');
     try {
         const facts = collectFileFacts(ast);
-        const loops = collectLoops(ast, facts.batchVars);
+        facts.isBrowserFile = BROWSER_FILE.test(path) || /from ['"](dexie|idb|react|vue|meteor\/templating)['"]/.test(content);
+        const loops = collectLoops(ast, facts.batchVars, facts.literalLists);
         if (loops.length === 0)
             return [];
         const candidates = collectCandidateCalls(ast);
         const byLoop = new Map();
+        /** Loops with a query that is worth batching, as far as the code says. */
+        const worthIt = new Set();
         for (const call of candidates) {
             // Attribute the call to the innermost loop whose per-iteration body
             // contains it. Without this, one N+1 is reported once per enclosing
@@ -7162,15 +7315,20 @@ function detectN1Issues(filePath, content, ast) {
                 continue;
             if (queryConsumesWholeItem(call.node, owner.itemName))
                 continue;
+            if (isLocalStore(call.node, facts) || isOnlyBuilt(call))
+                continue;
             const orm = classifyForLoop(call, facts);
             if (!orm)
                 continue;
+            if (owner.kind !== 'while' && !owner.fixedList && !owner.itemWork && !LIST_METHODS.has(call.method) && !takesAList(call.node))
+                worthIt.add(owner);
             const list = byLoop.get(owner);
             if (list)
                 list.push(`${orm}.${call.method}()`);
             else
                 byLoop.set(owner, [`${orm}.${call.method}()`]);
         }
+        const product = !NOT_PRODUCT_PATH.test(path);
         const issues = [];
         for (const [loop, queries] of byLoop) {
             const severity = severityFor(queries.length);
@@ -7191,6 +7349,7 @@ function detectN1Issues(filePath, content, ast) {
                 studyReference: 'Study 01',
                 empiricalSpeedup: '98\u00d7 at 1,000 items on a 5ms round trip',
                 confidence: 0.85,
+                ...(product && worthIt.has(loop) ? {} : { experimental: true }),
             });
         }
         return issues;
@@ -7265,6 +7424,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.payloadRules = void 0;
 exports.relationExpressionDepth = relationExpressionDepth;
 const traverse_1 = __importDefault(__nccwpck_require__(8254));
+const table_growth_1 = __nccwpck_require__(6952);
 const db_call_heuristics_1 = __nccwpck_require__(7601);
 const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
 /**
@@ -7492,6 +7652,8 @@ const BUILDER_BOUNDING = new Set([
     'limit', 'first', 'take', 'paginate', 'modify', 'count', 'countDistinct', 'sum', 'sumDistinct', 'avg',
     'avgDistinct', 'min', 'max', 'executeTakeFirst', 'executeTakeFirstOrThrow', 'getOne', 'getOneOrFail',
     'getRawOne', 'getCount', 'getExists', 'stream', 'cursor',
+    // Drizzle on SQLite: one row, where `.all()` gives every row.
+    'get',
 ]);
 /** Methods that turn a chain into SQL text without running it. */
 const BUILDER_NOT_RUN = new Set(['toSQL', 'toQuery', 'toString', 'toNative', 'getQuery', 'getSql', 'compile']);
@@ -8379,8 +8541,16 @@ function finalizePayload(issues) {
         issue.recommendation = 'Paginate the endpoint: accept a page size (with a maximum) and a cursor or offset, and pass them to the query as take/limit.';
         issue.confidence = 0.65;
     }
+    // Off in a default scan: 11 of 30 real, and no finding at all to score. Set here, after the loop above has turned
+    // the queries that reach a response into api-response, which is on.
+    for (const issue of issues) {
+        if (issue.rule === 'payload/large-return' || issue.rule === 'payload/unbounded-graphql')
+            issue.experimental = true;
+    }
     return issues;
 }
+/** More tooling than `NOT_SERVED_PATH` drops. These are reported when the category is named. */
+const TOOLING_PATH = /\.seeds?\.\w+$|(^|\/)(testing|bin|upgrades?|upgrade-[^/]*|debug|tools?|playground|__integration__)\/|\.integration\.\w+$|(^|\/)upgrade\.\w+$/i;
 /** The database libraries a file imports, for the solution generator. */
 const ORM_PACKAGE = /^(?!\.).*(mongoose|typegoose|mongodb|typeorm|mikro-orm|knex|kysely|drizzle|sequelize|prisma|bookshelf|objection)/i;
 function ormImportsOf(content) {
@@ -8393,6 +8563,10 @@ function detectPayloadIssues(filePath, content, ast) {
     const ormImports = issues.length > 0 ? ormImportsOf(content) : [];
     if (ormImports.length > 0)
         issues.forEach(issue => { issue.ormImports = ormImports; });
+    // A default scan has only the tables that grow with use: see table-growth.ts.
+    const path = filePath.replace(/\\/g, '/');
+    issues.forEach(issue => { if (TOOLING_PATH.test(path) || !(0, table_growth_1.readsGrowingTable)(issue.codeBefore, path))
+        issue.experimental = true; });
     return issues;
 }
 function detectRowLimits(filePath, content, ast) {
@@ -9128,7 +9302,7 @@ exports.payloadRules = [
         reset: resetPayloadRegistry, finalize: finalizePayload,
     },
     {
-        id: 'payload/large-return', name: 'Large Return Payload', category: 'payload', severity: 'high',
+        id: 'payload/large-return', name: 'Large Return Payload', category: 'payload', severity: 'high', experimental: true,
         filePatterns: JS_PATTERNS, needsAst: true, detect: detectPayloadIssues,
         reset: resetPayloadRegistry, finalize: finalizePayload,
     },
@@ -9138,7 +9312,7 @@ exports.payloadRules = [
         reset: resetPayloadRegistry, finalize: finalizePayload,
     },
     {
-        id: 'payload/unbounded-graphql', name: 'Unbounded GraphQL List', category: 'payload', severity: 'high',
+        id: 'payload/unbounded-graphql', name: 'Unbounded GraphQL List', category: 'payload', severity: 'high', experimental: true,
         filePatterns: JS_PATTERNS, needsAst: true, detect: detectPayloadIssues,
         reset: resetPayloadRegistry, finalize: finalizePayload,
     },
@@ -10415,6 +10589,220 @@ exports.resourceRules = [
     },
 ];
 //# sourceMappingURL=resource-rules.js.map
+
+/***/ }),
+
+/***/ 6952:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+/**
+ * Does the table behind an unbounded query grow with use?
+ *
+ * The row-limit rules are nearly always right that a query has no limit. What they could not tell is whether that
+ * matters: in a sample of 110 findings from 51 applications about two in three read roles, view fields, providers or
+ * another table that somebody fills by hand. A list of messages grows every day, a list of roles does not.
+ *
+ * The code does not contain row counts, but it does name the table, and the name says a lot. A default scan reports a
+ * query when the last word of the table's name is one of these:
+ *
+ *   - STREAMS get a row whenever something happens: messages, events, runs, history. They grow under any filter
+ *     but a list of keys.
+ *   - ENTITIES are made by users: documents, orders, contacts. They grow for a user, a team or the whole table, but
+ *     the attachments of one comment are few. So a filter on another kind of parent, or on a list, takes them out.
+ *
+ * All other findings are still made, and are marked `experimental`: they show with `--category payload`.
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.readsGrowingTable = readsGrowingTable;
+const parser_1 = __nccwpck_require__(1755);
+const words = (list) => new Set(list.trim().split(/\s+/));
+const STREAMS = words(`
+  message comment reply event log audit notification activity history revision version change changeset commit
+  transaction transfer visit click hit pageview heartbeat ping execution run result response answer submission session
+  delivery snapshot trace span reading measurement entry usage feed record row job attempt occurrence
+`);
+const ENTITIES = words(`
+  user contact customer subscriber person people lead deal ticket issue task todo order payment invoice charge booking
+  reservation appointment post article page note doc document file upload media image photo video asset blob attachment
+  thread topic conversation chat reaction like vote star follow follower download review rating
+  link bookmark expense income leave face embedding chunk recipient attendee artifact idea discussion memory generation
+`);
+/** A column that picks out one row, or one row for each value in a list. */
+const UNIQUE_COLUMN = /^(email|username|user_?name|slug|token|hash|sha\d*|checksum|key|code|url|path|domain|hostname)$/i;
+/** Filtering on one of these leaves all rows of a user or a tenant, which can be many. */
+const OWNERS = words(`
+  user owner creator author member team org organization organisation workspace tenant project account company
+  environment env app application site customer subscriber server instance base store shop
+`);
+const HANDLES = /^(em|orm|manager|entitymanager|db|database|tx|trx|transaction|client|prisma|knex|kysely|mongoose|datasource|conn|connection|query)$/i;
+const SUFFIX = /(repository|repo|model|dao|collection|entity|schema|table_?names?|table|service|delegate)$/i;
+const singular = (word) => word.replace(/ies$/, 'y').replace(/(ss|x|ch|sh)es$/, '$1').replace(/([^s])s$/, '$1');
+const split = (name) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+/** `typeOrmTimeLogRepository` -> `time_log`. Null when nothing but a handle is left. */
+function clean(name) {
+    if (!name)
+        return null;
+    let n = name.replace(/^[_$]+/, '').replace(/^(typeOrm|mikroOrm)/, '').split('.').pop().split(/\s+/)[0];
+    while (SUFFIX.test(n) && n.replace(SUFFIX, '') !== n)
+        n = n.replace(SUFFIX, '').replace(/_$/, '');
+    return !n || HANDLES.test(n) || /^(this|self|get)$/i.test(n) ? null : n;
+}
+/** What an argument names: `'users'`, `User`, `MetaTable.COMMENTS`, `${ChatsTableName}`. */
+function argumentName(arg) {
+    if (arg?.type === 'StringLiteral')
+        return arg.value;
+    if (arg?.type === 'Identifier')
+        return arg.name;
+    if (arg?.type === 'MemberExpression')
+        return arg.property?.name ?? null;
+    if (arg?.type === 'TemplateLiteral') {
+        return arg.expressions.length === 0 ? arg.quasis[0].value.cooked : arg.expressions.length === 1 ? argumentName(arg.expressions[0]) : null;
+    }
+    return null;
+}
+const TABLE_CALLS = new Set(['from', 'table', 'selectFrom', 'collection', 'getRepository', 'model', 'getCollection']);
+function nameOf(node) {
+    if (!node)
+        return null;
+    if (/^(TS|Parenthesized|Await)/.test(node.type))
+        return nameOf(node.expression ?? node.argument);
+    if (node.type === 'Identifier')
+        return clean(node.name);
+    if (node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') {
+        return clean(node.property?.name) ?? nameOf(node.object);
+    }
+    if (node.type !== 'CallExpression')
+        return null;
+    const callee = node.callee;
+    const method = callee?.property?.name ?? callee?.name;
+    // A table named by a call wins over what the call is made on: knex.select().from('users').
+    if (TABLE_CALLS.has(method))
+        return clean(argumentName(node.arguments[0]));
+    if (callee?.type === 'Identifier' || HANDLES.test(method ?? '')) {
+        return clean(argumentName(node.arguments[0])) ?? clean(callee.name);
+    }
+    const receiver = nameOf(callee?.object);
+    // em.find(User, ...), manager.createQueryBuilder(User, 'u')
+    return receiver ?? (node.arguments[0]?.type === 'Identifier' && /^[A-Z]/.test(node.arguments[0].name) ? clean(node.arguments[0].name) : null);
+}
+/** `session.repository.ts`, `MessageModel.js` -> the table that `this` stands for. */
+function nameOfFile(file) {
+    return clean(file.split('/').pop().replace(/\.[cm]?[jt]sx?$/, '').replace(/[.\-_](repository|repo|service|model|dao|entity)$/i, ''));
+}
+const ID = /^(\w+?)_?(id|ids|uuid|uuids)$/i;
+/** The parents that a query filters on, `topicId` -> `topic`, and whether one is a list. */
+function filtersOf(node) {
+    const parents = new Set();
+    let list = false;
+    let unique = false;
+    const note = (name) => {
+        const last = name.split('.').pop();
+        if (UNIQUE_COLUMN.test(last))
+            unique = true;
+        const id = ID.exec(last);
+        if (!id || !/(I|_i|U|_u)(d|ds|uid|uids)$/.test(last))
+            return;
+        if (/s$/.test(last))
+            list = true;
+        parents.add(singular(split(id[1]).pop() ?? ''));
+    };
+    const collect = (n) => {
+        if (!n || typeof n !== 'object')
+            return;
+        if (Array.isArray(n)) {
+            n.forEach(collect);
+            return;
+        }
+        if (n.type === 'ObjectProperty') {
+            const key = n.key?.name ?? n.key?.value;
+            if (typeof key === 'string') {
+                note(key);
+                if (key === 'in' || key === '$in')
+                    list = true;
+            }
+            if (n.value?.type === 'ObjectExpression' || n.value?.type === 'ArrayExpression' || n.value?.type === 'CallExpression')
+                collect(n.value);
+            return;
+        }
+        if (n.type === 'StringLiteral') {
+            (n.value.match(/[\w.]+/g) ?? []).forEach(note);
+            if (/\bIN\s*\(/i.test(n.value))
+                list = true;
+            return;
+        }
+        if (n.type === 'TemplateElement') {
+            (n.value.raw.match(/[\w.]+/g) ?? []).forEach(note);
+            return;
+        }
+        if (n.type === 'MemberExpression') {
+            if (n.property?.name)
+                note(n.property.name);
+            return;
+        }
+        if (n.type === 'CallExpression' && /^(In|inArray)$/.test(n.callee?.name ?? ''))
+            list = true;
+        for (const k of Object.keys(n))
+            if (k !== 'loc' && k !== 'extra' && !k.endsWith('Comments'))
+                collect(n[k]);
+    };
+    let call = node;
+    while (call?.type === 'CallExpression') {
+        const method = call.callee?.property?.name ?? '';
+        if (/where$|^where|^filter/i.test(method)) {
+            if (/In$/.test(method))
+                list = true;
+            // Column first: `where('topic_id', id)`. The value after it is not a filter.
+            if (call.arguments[0]?.type === 'StringLiteral')
+                collect(call.arguments[0]);
+            else
+                collect(call.arguments);
+        }
+        else if (/^find/.test(method)) {
+            for (const arg of call.arguments) {
+                if (arg.type !== 'ObjectExpression')
+                    continue;
+                const where = arg.properties.find((p) => (p.key?.name ?? p.key?.value) === 'where');
+                if (where)
+                    collect(where.value);
+                else if (arg === call.arguments[0])
+                    collect(arg);
+            }
+        }
+        call = call.callee?.object;
+    }
+    return { parents, list, unique };
+}
+/** True when the rows that `source` returns grow with use, as far as the names in it say. */
+function readsGrowingTable(source, file) {
+    if (!source)
+        return false;
+    let node;
+    try {
+        node = (0, parser_1.parseExpression)(source, { plugins: ['typescript', 'decorators-legacy'] });
+    }
+    catch {
+        return false;
+    }
+    const table = nameOf(node) ?? nameOfFile(file);
+    const parts = table ? split(table).map(singular) : [];
+    const last = parts[parts.length - 1];
+    if (!last || (!STREAMS.has(last) && !ENTITIES.has(last)))
+        return false;
+    // `organizationUser`, `teamEmail`, `agentsToSessions`: who belongs to what, not the users or the sessions.
+    if (parts.includes('to') || (parts.length > 1 && OWNERS.has(parts[parts.length - 2]) && /^(user|email|contact)$/.test(last)))
+        return false;
+    const { parents, list, unique } = filtersOf(node);
+    if (unique)
+        return false;
+    // A list of keys bounds the rows, unless it is a list of owners: `ownerId IN (...)` is all the rows of each.
+    const byOwner = [...parents].every(p => OWNERS.has(p));
+    if (list)
+        return byOwner && parents.size > 0;
+    return STREAMS.has(last) || byOwner;
+}
+//# sourceMappingURL=table-growth.js.map
 
 /***/ }),
 

@@ -20,10 +20,10 @@ It runs on your machine and needs Node.js 18 or later.
 
 | Category | Default scan | Checked on | First version | Now |
 |---|---|---|---|---|
-| [N+1 queries](https://github.com/liangk/empirical-study/tree/main/stories/01-n-plus-1-query) | On | 28 repositories | 12 to 40% real | **212 of 213** real |
+| [N+1 queries](https://github.com/liangk/empirical-study/tree/main/stories/01-n-plus-1-query) | On | 46 applications | 12 to 40% real | **42 of 80** worth changing. That it is a query in a loop was right in 212 of 213, in 28 repositories |
 | [ReDoS](https://github.com/liangk/empirical-study/tree/main/stories/07-redos) | On | 313 repositories | 35% hang | **131 of 133** hang |
 | [Memory leaks](https://github.com/liangk/empirical-study/tree/main/stories/06-memory-leaks) | On | 404 source trees | about 8% real | **87 of 108** real, 59 of them in ordinary use |
-| [Large payloads](https://github.com/liangk/empirical-study/tree/main/stories/03-large-payloads) | On | 283 repositories | about 9% real | **53 to 98%** by rule, of the findings that can be judged. About half of the row-limit ones cannot |
+| [Large payloads](https://github.com/liangk/empirical-study/tree/main/stories/03-large-payloads) | On, 4 of 6 rules | 52 applications | about 9% real | **22 of 40**, **19 of 30**, **26 of 30** and **18 of 30** for the four that are on |
 | [Blocking I/O](https://github.com/liangk/empirical-study/tree/main/stories/04-blocking-io) | On | 74 applications | about 4% real | **54 of 70** sampled. Calls that no request handler leads to are left out: about 4% of those are real |
 | [Missing indexes](https://github.com/liangk/empirical-study/tree/main/stories/02-missing-index) | On | 2,961 Prisma schemas, 52 applications | 5 of 31 right, on one project | Foreign keys: read exactly as Prisma reads them. Filters: **52 of 67** real |
 | [Loops](https://github.com/liangk/empirical-study/tree/main/stories/08-loops) | **Off** | 25 applications | about 4% real | **24 of 51** real |
@@ -34,7 +34,7 @@ It runs on your machine and needs Node.js 18 or later.
 
 What these numbers rest on:
 
-- **Most rules were tuned on the code they were scored on.** Expect less on yours. The exceptions are loops, bundle size, DOM, caching, blocking I/O and the index rule for filters, scored on repositories kept apart, and part of N+1: 23 of 23 on five repositories never used for tuning.
+- **Most rules were tuned on the code they were scored on.** Expect less on yours. The exceptions are N+1, payloads, blocking I/O, the index rule for filters, loops, bundle size, DOM and caching, scored on repositories kept apart. Those left are memory leaks, ReDoS, foreign keys and resource leaks.
 - **The reading was done with AI assistants**, against written criteria. The criteria, the labels and the scripts are in the linked folders, so you can check them.
 - **They miss things.** The memory rules find 6 of the 31 leaks we knew of, and the loop rules 2 of 18. ReDoS leaves out regexes that need tens of thousands of characters to hang. A clean scan means that nothing obvious was found.
 - **Real is not the same as urgent.** A real N+1 on ten rows in an admin page can wait. How often the code runs and on how much data is something you know and the scanner doesn't.
@@ -47,7 +47,7 @@ Single findings can be left out too. Blocking I/O reports only the calls that a 
 
 The older categories, N+1, payloads, memory leaks and ReDoS, were scored on the code they were tuned on, so they haven't been held to that bar.
 
-In 51 open-source applications a default scan now makes [3,858 findings](https://github.com/liangk/empirical-study/blob/main/stories/02-missing-index/results/default-scan.json), 38 in the typical one. 57% are large payloads, 29% N+1 queries, 6% missing indexes and 3% blocking I/O.
+In 51 open-source applications a default scan now makes [1,402 findings](https://github.com/liangk/empirical-study/blob/main/stories/03-large-payloads/results/default-scan.json), 15 in the typical one. 35% are N+1 queries, 28% large payloads, 17% missing indexes, 9% ReDoS and 8% blocking I/O.
 
 ## Commands
 
@@ -108,13 +108,15 @@ Runs the original benchmarks of studies 01 to 05 on your machine. 01 and 05 need
 
 ## Rules
 
-38 rules in 11 categories. 24 of them run in a default scan. Severity is a judgement about impact if the finding is real. It says nothing about how likely that is.
+38 rules in 11 categories. 22 of them run in a default scan. Severity is a judgement about impact if the finding is real. It says nothing about how likely that is.
 
 ### N+1
 
 | Rule | Severity | Reports |
 |---|---|---|
 | `n1/query-in-loop` | medium to critical | A database call made once per item. A method name such as `find` or `get` is not enough: there has to be an ORM import, a query builder or a database handle as well |
+
+A default scan leaves out the loops that are seldom worth changing: in migrations, seeds and scripts, over a list written out in the code, with a query that already takes a block of rows, or with a slow request in each round. `--category n1` has them too. About half of what is left is worth changing. The others are mostly loops that stay short for a reason the code gives somewhere else.
 
 **Cost:** for 1,000 items with the database 5 ms away, 5.1 seconds one by one and 52 ms in one query. On the same machine it was 232 ms and 7 ms, which is why it is easy to miss in development.
 
@@ -162,16 +164,16 @@ On MySQL a foreign key is only reported with `relationMode = "prisma"`, because 
 
 ### Payload
 
-| Rule | Severity | Reports | Real, of those that can be judged |
-|---|---|---|---|
-| `payload/unbounded-query` | medium | A query for a list with no row limit | about 53% |
-| `payload/large-return` | high | The same, returned by a function | about 53% |
-| `payload/api-response` | high | The same, sent to the client by a route, also across files | 19 of 25 |
-| `payload/unbounded-graphql` | high | The same, returned by a GraphQL resolver | Not measured: no findings in our repositories |
-| `payload/deep-include` | medium | Relations loaded three or more levels deep | 43 of 44 |
-| `payload/select-star` | low | `SELECT *` that reaches a database call | 32 of 48 |
+| Rule | Severity | Default scan | Reports | Real, on applications kept apart |
+|---|---|---|---|---|
+| `payload/unbounded-query` | medium | On | A query for a list with no row limit | 22 of 40 |
+| `payload/large-return` | high | **Off** | The same, returned by a function | 11 of 30 |
+| `payload/api-response` | high | On | The same, sent to the client by a route, also across files | 19 of 30 |
+| `payload/unbounded-graphql` | high | **Off** | The same, returned by a GraphQL resolver | Not measured: no findings in those applications |
+| `payload/deep-include` | medium | On | Relations loaded three or more levels deep | 26 of 30 |
+| `payload/select-star` | low | On | `SELECT *` that reaches a database call | 18 of 30 |
 
-For about half of the row-limit findings nothing in the code says how large the list gets. Think of a user's API keys: no limit, and never many.
+Most lists without a limit never get long: roles, settings, a user's API keys. The code doesn't say how many rows a table has, but it does name the table. So a default scan reports a missing limit only for tables whose name says that they grow with use, such as messages, orders or logs. `--category payload` has all of them, about eight times as many.
 
 **Cost:** an endpoint sending 10,000 rows took 1.2 seconds on the server and sent 13.7 MB. With a limit of 100 it took 16 ms and sent 139 KB.
 
@@ -278,7 +280,7 @@ A finding in `results.json`:
 
 `empiricalSpeedup` is what a benchmark measured, not a prediction for your code. `confidence` is a weight we set by hand for each rule. It is not the measured share of real findings: that is in the table at the top.
 
-**The score** (0 to 100) adds up the findings, weighted by severity and `confidence`, and divides by the number of files. It is useful for one thing: seeing whether the same project moves. It is not a grade. On 51 open-source applications it runs from 86 to 100, half of them at 99 or more, and we have no evidence that a higher score means faster software.
+**The score** (0 to 100) adds up the findings, weighted by severity and `confidence`, and divides by the number of files. It is useful for one thing: seeing whether the same project moves. It is not a grade. On 51 open-source applications it runs from 90 to 100, half of them at 99 or more, and we have no evidence that a higher score means faster software.
 
 ## In CI
 

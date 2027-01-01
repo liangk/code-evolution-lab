@@ -36,7 +36,7 @@ Notes for users:
 
 On every pull request, this action:
 
-1. **Scans** your codebase with the 24 rules that run by default, in seven categories. Four more categories are experimental and need the CLI
+1. **Scans** your codebase with the 22 rules that run by default, in seven categories. Four more categories are experimental and need the CLI
 2. **Filters** to only report issues in files changed by the PR
 3. **Compares** against your baseline (if `.codeevolution/baseline.json` exists)
 4. **Comments** on the PR with actionable diagnostics and empirical evidence

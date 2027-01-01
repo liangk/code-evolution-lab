@@ -16,10 +16,10 @@ The 38 rules come from eleven studies in [liangk/empirical-study](https://github
 
 | Category | Default scan | Findings that are real |
 |---|---|---|
-| `n1` | On | 212 of 213, in 28 repositories |
+| `n1` | On | 42 of 80 are worth changing, in 46 applications kept apart for scoring. 212 of 213 were a query in a loop, in 28 repositories |
 | `redos` | On | 131 of 133 can be made to hang. Whether an attacker can reach them is not checked |
 | `memory` | On | 87 of 108 |
-| `payload` | On | 53 to 98% by rule, of the findings that can be judged. About half of the row-limit ones cannot |
+| `payload` | On, four of six rules | 22 of 40, 19 of 30, 26 of 30 and 18 of 30, in 52 applications kept apart |
 | `blocking-io` | On, for calls that a request handler leads to | 54 of 70 sampled, in 74 applications kept apart for scoring |
 | `index` | On | Foreign keys are read exactly as Prisma reads them. Filters: 52 of 67, in 52 applications kept apart. Sorts, 0 of 2, are off |
 | `loop` | **Off** | 24 of 51 for two rules, about 4% for the other five |
@@ -28,7 +28,7 @@ The 38 rules come from eleven studies in [liangk/empirical-study](https://github
 | `dom` | **Off** | 0 of 2, in 1,057 repositories kept apart for scoring |
 | `caching` | **Off** | 2 of 13, in 52 applications kept apart for scoring |
 
-Most rules were tuned on the code they were scored on, so expect less on yours. They also miss things. The [command line tool's README](https://github.com/liangk/code-evolution-lab/tree/main/packages/cli#how-often-is-a-finding-right) has the details, every rule, and the known problems.
+Memory leaks, ReDoS and foreign keys were scored on the code they were tuned on, so expect less on yours. They also miss things. The [command line tool's README](https://github.com/liangk/code-evolution-lab/tree/main/packages/cli#how-often-is-a-finding-right) has the details, every rule, and the known problems.
 
 If you show findings to other people, show this too. A list where half is wrong is useful to someone who knows it, and a waste of time to someone who doesn't.
 

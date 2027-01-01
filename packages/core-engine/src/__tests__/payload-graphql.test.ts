@@ -24,7 +24,7 @@ function scan(files: Record<string, string>) {
   }
   const registry = new RuleRegistry();
   registry.registerAll(payloadRules);
-  return analyzeDirectory({ targetPath: root }, registry).issues
+  return analyzeDirectory({ targetPath: root, includeExperimental: true }, registry).issues
     .filter(i => i.rule.startsWith('payload/') && i.rule !== 'payload/deep-include' && i.rule !== 'payload/select-star')
     .map(i => ({ rule: i.rule, where: `${i.file}:${i.line}`, description: i.description }));
 }

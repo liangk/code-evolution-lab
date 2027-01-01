@@ -43,6 +43,7 @@
  */
 
 import traverse from '@babel/traverse';
+import { readsGrowingTable } from './table-growth';
 import type { RuleDefinition, DiagnosticIssue } from '../types';
 import {
   AMBIGUOUS_DB_METHODS,
@@ -289,6 +290,8 @@ const BUILDER_BOUNDING = new Set([
   'limit', 'first', 'take', 'paginate', 'modify', 'count', 'countDistinct', 'sum', 'sumDistinct', 'avg',
   'avgDistinct', 'min', 'max', 'executeTakeFirst', 'executeTakeFirstOrThrow', 'getOne', 'getOneOrFail',
   'getRawOne', 'getCount', 'getExists', 'stream', 'cursor',
+  // Drizzle on SQLite: one row, where `.all()` gives every row.
+  'get',
 ]);
 /** Methods that turn a chain into SQL text without running it. */
 const BUILDER_NOT_RUN = new Set(['toSQL', 'toQuery', 'toString', 'toNative', 'getQuery', 'getSql', 'compile']);
@@ -1205,8 +1208,16 @@ function finalizePayload(issues: DiagnosticIssue[]): DiagnosticIssue[] {
     issue.recommendation = 'Paginate the endpoint: accept a page size (with a maximum) and a cursor or offset, and pass them to the query as take/limit.';
     issue.confidence = 0.65;
   }
+  // Off in a default scan: 11 of 30 real, and no finding at all to score. Set here, after the loop above has turned
+  // the queries that reach a response into api-response, which is on.
+  for (const issue of issues) {
+    if (issue.rule === 'payload/large-return' || issue.rule === 'payload/unbounded-graphql') issue.experimental = true;
+  }
   return issues;
 }
+
+/** More tooling than `NOT_SERVED_PATH` drops. These are reported when the category is named. */
+const TOOLING_PATH = /\.seeds?\.\w+$|(^|\/)(testing|bin|upgrades?|upgrade-[^/]*|debug|tools?|playground|__integration__)\/|\.integration\.\w+$|(^|\/)upgrade\.\w+$/i;
 
 /** The database libraries a file imports, for the solution generator. */
 const ORM_PACKAGE = /^(?!\.).*(mongoose|typegoose|mongodb|typeorm|mikro-orm|knex|kysely|drizzle|sequelize|prisma|bookshelf|objection)/i;
@@ -1221,6 +1232,9 @@ function detectPayloadIssues(filePath: string, content: string, ast: any): Diagn
   const issues = detectRowLimits(filePath, content, ast);
   const ormImports = issues.length > 0 ? ormImportsOf(content) : [];
   if (ormImports.length > 0) issues.forEach(issue => { issue.ormImports = ormImports; });
+  // A default scan has only the tables that grow with use: see table-growth.ts.
+  const path = filePath.replace(/\\/g, '/');
+  issues.forEach(issue => { if (TOOLING_PATH.test(path) || !readsGrowingTable(issue.codeBefore, path)) issue.experimental = true; });
   return issues;
 }
 
@@ -1888,7 +1902,7 @@ export const payloadRules: RuleDefinition[] = [
     reset: resetPayloadRegistry, finalize: finalizePayload,
   },
   {
-    id: 'payload/large-return', name: 'Large Return Payload', category: 'payload', severity: 'high',
+    id: 'payload/large-return', name: 'Large Return Payload', category: 'payload', severity: 'high', experimental: true,
     filePatterns: JS_PATTERNS, needsAst: true, detect: detectPayloadIssues,
     reset: resetPayloadRegistry, finalize: finalizePayload,
   },
@@ -1898,7 +1912,7 @@ export const payloadRules: RuleDefinition[] = [
     reset: resetPayloadRegistry, finalize: finalizePayload,
   },
   {
-    id: 'payload/unbounded-graphql', name: 'Unbounded GraphQL List', category: 'payload', severity: 'high',
+    id: 'payload/unbounded-graphql', name: 'Unbounded GraphQL List', category: 'payload', severity: 'high', experimental: true,
     filePatterns: JS_PATTERNS, needsAst: true, detect: detectPayloadIssues,
     reset: resetPayloadRegistry, finalize: finalizePayload,
   },

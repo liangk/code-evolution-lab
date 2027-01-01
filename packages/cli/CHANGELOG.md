@@ -14,8 +14,8 @@ nearly all of them were wrong or did not matter. A default scan now makes 14 of 
 The new rules were scored on repositories kept apart, against a bar set beforehand: a rule runs by default
 only if at least half of its findings there are real. One of the six new rules got there.
 
-Then two categories that were already on were held to the same bar, blocking I/O and missing indexes. Together they
-made more than half of what a default scan still reported, and most of that was not real either.
+Then the categories that make up most of a default scan were held to the same bar: blocking I/O, missing indexes, N+1
+and payloads. Most of what they reported was not worth changing either.
 
 ### Upgrading
 
@@ -35,6 +35,12 @@ made more than half of what a default scan still reported, and most of that was 
   | `index/missing-composite` | Nothing. It asked for a second index where one already narrows the query |
   | `loop/chained-array-methods` | Nothing. Its condition could never be true, so it never reported anything |
 
+- **`payload/large-return` and `payload/unbounded-graphql` are off by default.** The first had 11 of 30 findings real.
+  The second had none to score. Name the category, or use `--experimental`, to run them.
+- **A missing row limit is reported only for tables that grow with use**, by their name: messages, orders, logs. With
+  `--category payload` you still get all of them.
+- **N+1 queries are left out of a default scan** in migrations, seeds and scripts, in loops over a list written out in the
+  code, and where a round waits for a request or already asks for a block of rows. `--category n1` has them.
 - **Blocking calls that no request handler leads to are left out** of a default scan. Name the category, or use
   `--experimental`, to see them.
 - **The GitHub Action** runs the default rules, so it no longer comments on loops, DOM or caching. No rule in
@@ -65,6 +71,12 @@ made more than half of what a default scan still reported, and most of that was 
 
 ### Changed
 
+- `n1/query-in-loop`: on 46 applications kept apart, 42 of 80 sampled findings of a default scan were worth changing.
+  That is just over the bar. `raw()` as a piece of a query, MongoDB bulk operations, IndexedDB and `model.get('field')` are not reported
+  as queries any more.
+- `payload/*`, on 52 applications kept apart: `unbounded-query` 22 of 40, `api-response` 19 of 30, `deep-include` 26 of 30,
+  `select-star` 18 of 30. After the scoring three causes of false findings were fixed, and that has not been scored
+  again: Drizzle's `.get()`, `regex.exec()`, and integration tests.
 - `index/missing-filter-index` reports a query only if no index can narrow it, and is `medium`. It used to report every
   column in a `where` that had no index, next to a primary key too. One finding per missing index. On 52
   applications kept apart for scoring 52 of its 67 findings were real.

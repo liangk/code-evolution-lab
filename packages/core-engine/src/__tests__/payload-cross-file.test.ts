@@ -18,7 +18,7 @@ function scan(files: Record<string, string>, rules?: string[]) {
   }
   const registry = new RuleRegistry();
   registry.registerAll(payloadRules);
-  return analyzeDirectory({ targetPath: root, rules }, registry).issues
+  return analyzeDirectory({ targetPath: root, rules, includeExperimental: true }, registry).issues
     .map(i => ({ rule: i.rule, where: `${i.file}:${i.line}`, description: i.description }));
 }
 

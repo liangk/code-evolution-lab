@@ -31,8 +31,8 @@ Examples:
   $ code-evolution-lab analyze server/routes server/commands server/queues
 `)
   .option('-s, --severity <level>', 'Minimum severity: critical|high|medium|low', 'low')
-  .option('-c, --category <cat>', 'Filter by category: n1|blocking-io|memory|loop|index|bundle|dom|payload|redos|caching|resource (loop, resource, dom, caching, bundle/icon-set-by-name, index/missing-sort-index and blocking calls outside request handlers are experimental and run only when named)')
-  .option('--experimental', 'Also run every experimental rule: resource, dom, caching, loop, bundle/icon-set-by-name, index/missing-sort-index, blocking calls outside request handlers, and the loop rules that report any await, regex or nested loop inside a loop')
+  .option('-c, --category <cat>', 'Filter by category: n1|blocking-io|memory|loop|index|bundle|dom|payload|redos|caching|resource (loop, resource, dom, caching, bundle/icon-set-by-name, index/missing-sort-index, payload/large-return, payload/unbounded-graphql and the findings of other rules that are seldom worth changing are experimental and run only when named)')
+  .option('--experimental', 'Also run every experimental rule: resource, dom, caching, loop, bundle/icon-set-by-name, index/missing-sort-index, payload/large-return, payload/unbounded-graphql, findings of other rules that are seldom worth changing, and the loop rules that report any await, regex or nested loop inside a loop')
   .option('-o, --output <dir>', 'Output directory', '.codeevolution')
   .option('--solutions', 'Generate a suggested rewrite for each finding (written to results.json)')
   .option('--json', 'Output JSON only (no console)')
