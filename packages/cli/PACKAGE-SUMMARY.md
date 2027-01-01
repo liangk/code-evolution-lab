@@ -7,7 +7,7 @@
 - `bin`: `code-evolution-lab` → `bin/code-evolution-lab.js`
 - `files`: `["dist", "bin"]` - ships compiled code + bin entry
 - `main`: `dist/index.js` - for programmatic use
-- `bundledDependencies`: bundles `@code-evolution/core-engine` and `@code-evolution/replay` inside the published tarball
+- `@code-evolution/core-engine` is a normal dependency; the replay suites are copied into the tarball as `replay/`
 
 **Installation:**
 ```bash
@@ -24,7 +24,7 @@ code-evolution-lab analyze ./my-project
 **How it works:**
 - npm symlinks `bin/code-evolution-lab.js` to global bin directory
 - Bin script requires `dist/index.js` which loads Commander and routes commands
-- Replay command resolves the bundled `@code-evolution/replay` package included inside `code-evolution-lab`
+- Replay command runs the suites in `replay/` inside `code-evolution-lab`
 
 ---
 
@@ -225,8 +225,7 @@ tar -tzf code-evolution-lab-1.0.0.tgz | head -20
 # package/dist/commands/replay.js
 # package/dist/commands/analyze.js
 # package/dist/commands/baseline.js
-# package/node_modules/@code-evolution/core-engine/
-# package/node_modules/@code-evolution/replay/
+# package/replay/
 # ... etc
 ```
 
@@ -286,7 +285,7 @@ code-evolution-lab --version
 
 ## Notes
 
-- The CLI is published as a single npm package and bundles the internal `core-engine` and `replay` workspaces
+- The CLI depends on the published `core-engine` and contains the internal `replay` workspace
 - For monorepo setup, consider using workspaces or lerna
 - DB-backed replays (01, 05) require PostgreSQL running locally
 - Self-contained replays (02, 03, 04) have no external dependencies beyond Node.js

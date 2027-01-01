@@ -13,7 +13,7 @@ npm install
 npm run build
 ```
 
-Note: `code-evolution-lab` bundles the internal `core-engine` and `replay` workspace packages into the published tarball, so they must be built before packing or publishing.
+Note: the tarball contains the built `replay` suites and depends on the published `@code-evolution/core-engine` of the same version, so a tarball of an unpublished version cannot be installed on its own.
 
 ### 2. Create Local Tarball
 
@@ -82,8 +82,7 @@ tar -tzf code-evolution-lab-1.0.0.tgz
 # - package/bin/           (CLI entry point)
 # - package/package.json
 # - package/README.md
-# - package/node_modules/@code-evolution/core-engine/
-# - package/node_modules/@code-evolution/replay/
+# - package/replay/
 ```
 
 ### 7. Test DB-Backed Replays (Study 01/05)
@@ -153,7 +152,7 @@ code-evolution-lab --version
 
 ### "Cannot find module" errors
 - Ensure `npm run build` completed in `packages`
-- Run `npm pack` in `packages/cli` and confirm bundled internal packages are present under `package/node_modules/@code-evolution/`
+- Run `npm pack` in `packages/cli` and confirm that `package/replay/` is present and `package/node_modules/` is not
 
 ### "Command not found" after global install
 - Check bin path: `npm config get prefix`

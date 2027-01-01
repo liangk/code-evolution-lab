@@ -18,6 +18,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
+- **A first `npm install -g code-evolution-lab` did not work**: `Cannot find module '@babel/parser'`. npm left the packages
+  that the bundled core-engine needs as empty folders. 2.0.0 and 1.8.0 have this too. `npx` and a local install were not
+  affected. core-engine is now a normal dependency.
 - `n1/query-in-loop` took `Prisma.raw()` for a query when it was returned from a callback. It only makes a piece of SQL.
   There were 6 such findings in 103 applications, one of them `critical`.
 

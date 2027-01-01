@@ -19,6 +19,7 @@
  *   6. action-dist was bundled from the current core-engine/dist (skipped, with
  *      a note, when core-engine has not been built)
  *   7. in CI, the pushed tag is v<version>
+ *   8. the CLI bundles no dependencies: that broke a first `npm install -g`
  */
 const fs = require('fs');
 const path = require('path');
@@ -106,6 +107,12 @@ if (!fs.existsSync(dist)) {
 // 7. Tag.
 if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== `v${version}`) {
   problems.push(`the tag is ${process.env.GITHUB_REF_NAME}, the packages are ${version}`);
+}
+
+// 8. npm leaves the packages that a bundled one needs as empty folders on a first
+// global install. 2.0.0 and earlier had this.
+if (pkg.cli.bundledDependencies || pkg.cli.bundleDependencies) {
+  problems.push('cli/package.json has bundledDependencies, which breaks a first "npm install -g"');
 }
 
 for (const n of notes) console.log(`note: ${n}`);

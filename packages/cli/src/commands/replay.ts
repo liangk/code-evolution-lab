@@ -59,15 +59,9 @@ const STUDIES: Record<string, StudyMeta> = {
 };
 
 function resolveReplayEntrypoint(studyKey: string): string {
-  // Prefer installed package (works for global installs)
-  try {
-    const replayPkgJson = require.resolve('@code-evolution/replay/package.json');
-    const replayRoot = join(replayPkgJson, '..');
-    const compiled = join(replayRoot, 'dist', `study${studyKey}`, 'run-all.js');
-    if (existsSync(compiled)) return compiled;
-  } catch {
-    // ignore
-  }
+  // In the published package, the suites are in replay/ next to dist/.
+  const packaged = join(__dirname, '..', '..', 'replay', `study${studyKey}`, 'run-all.js');
+  if (existsSync(packaged)) return packaged;
 
   // Fallback for monorepo/dev usage
   return join(__dirname, '..', '..', '..', 'replay', 'dist', `study${studyKey}`, 'run-all.js');

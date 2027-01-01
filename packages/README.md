@@ -158,8 +158,8 @@ own and is bumped only when it changes. From `packages/`:
 
 1. Set the new version in `core-engine/package.json`, `cli/package.json` and
    `github-action/package.json`, **and set the `@code-evolution/core-engine` pin
-   in `cli` and `github-action` to match**. If `replay` was bumped, its pin in
-   `cli` too. `npm version --workspaces` does not touch the pins.
+   in `cli` and `github-action` to match**. `npm version --workspaces` does not
+   touch the pins.
 2. In `cli/CHANGELOG.md`, rename `[Unreleased]` to `[x.y.z] - date` and add an
    empty `[Unreleased]` above it.
 3. Install, build everything, test and check:

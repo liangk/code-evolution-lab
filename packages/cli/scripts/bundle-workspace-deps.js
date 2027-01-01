@@ -1,23 +1,15 @@
-// Copies the built @code-evolution/core-engine and @code-evolution/replay
-// packages into this package's own node_modules before packing.
+// Copies the built replay suites into this package as replay/ before packing.
+// They are not published on their own.
 //
-// Why this exists: with npm workspaces, cross-workspace dependencies are
-// hoisted to the workspace root's node_modules (packages/node_modules/@code-evolution/*)
-// and symlinked there — they are never installed *inside* packages/cli/node_modules.
-// `bundledDependencies` only looks in the local package's own node_modules, so
-// without this step, `npm pack`/`npm publish` silently produces a tarball with
-// no @code-evolution/* content at all (no error — it just finds nothing to bundle).
+// core-engine is a normal dependency. Up to 2.0.0 both were bundledDependencies,
+// and a first `npm install -g` then left the packages that core-engine needs as
+// empty folders: "Cannot find module '@babel/parser'". Don't bring that back;
+// check-release.js refuses it.
 const fs = require('fs');
 const path = require('path');
 
-function copyPackage(name, srcDir) {
-  const destDir = path.join(__dirname, '..', 'node_modules', '@code-evolution', name);
-  fs.rmSync(destDir, { recursive: true, force: true });
-  fs.mkdirSync(destDir, { recursive: true });
-  fs.copyFileSync(path.join(srcDir, 'package.json'), path.join(destDir, 'package.json'));
-  fs.cpSync(path.join(srcDir, 'dist'), path.join(destDir, 'dist'), { recursive: true });
-  console.log(`Bundled @code-evolution/${name} -> node_modules/@code-evolution/${name}`);
-}
-
-copyPackage('core-engine', path.join(__dirname, '..', '..', 'core-engine'));
-copyPackage('replay', path.join(__dirname, '..', '..', 'replay'));
+const from = path.join(__dirname, '..', '..', 'replay', 'dist');
+const to = path.join(__dirname, '..', 'replay');
+fs.rmSync(to, { recursive: true, force: true });
+fs.cpSync(from, to, { recursive: true });
+console.log('Copied replay/dist -> cli/replay');
