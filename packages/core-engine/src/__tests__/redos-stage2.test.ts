@@ -78,3 +78,30 @@ describe('redos/regex-user-input', () => {
     expect(said('const f = (data) => data.replace(/\\s+$/, "");')).toEqual([]);
   });
 });
+
+// Found on applications that the rules had not seen (stories/07-redos/eval/default-scan-criteria.md).
+describe('how long the text can be', () => {
+  it('does not stretch a loop with a maximum', () => {
+    expect(findBacktracking('^[\\w.:-]{8,100}$')).toBeNull();
+    expect(findBacktracking('\\/+$')!.hangsAt).toBeGreaterThan(16384);
+  });
+
+  it('knows that an address or a header is at most 16 KB, and a body is not', () => {
+    expect(said("app.use((req) => req.path.replace(/\\/+$/, ''));")).toEqual([]);
+    expect(said("const ok = (req) => /\\/+$/.test(req.headers['x-path']);")).toEqual([]);
+    expect(said("const ok = (req) => req.body.path.replace(/\\/+$/, '');")).toEqual(['regex-user-input medium 1']);
+    expect(said('const ok = (req) => /^(a+)+$/.test(req.query.name);')).toEqual(['regex-user-input critical 1']);
+  });
+
+  it('keeps the slow kind out of a default scan, and not what a short text can hang', () => {
+    expect(detect("const ok = (req) => req.body.path.replace(/\\/+$/, '');")[0].experimental).toBe(true);
+    expect(detect('const ok = (req) => /^(a+)+$/.test(req.query.name);')[0].experimental).toBeUndefined();
+  });
+
+  it('leaves out build tools and copies of jQuery plugins', () => {
+    const slow = 'export const r = /^(a+)+$/;';
+    expect(said(slow, 'buildtools/deploy.js')).toEqual([]);
+    expect(said(slow, 'client/static/fancytree/jquery.fancytree-all.js')).toEqual([]);
+    expect(said(slow, 'src/a.ts')).toHaveLength(1);
+  });
+});

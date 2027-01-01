@@ -60,6 +60,8 @@ export interface LimitEdit {
   code: string;
   /** The library, as the explanation names it. */
   library: string;
+  /** Some options are not written out at the query, and one of them may be a limit. */
+  mayHaveOne?: true;
 }
 
 export class PayloadSolutionGenerator extends BaseSolutionGenerator {
@@ -76,6 +78,7 @@ export class PayloadSolutionGenerator extends BaseSolutionGenerator {
     const endpoint = issue.rule === 'payload/api-response' || issue.rule === 'payload/unbounded-graphql';
     const reasoning = [
       `Cap the query at ${DEFAULT_ROW_LIMIT} rows (${edit.library}).`,
+      ...(edit.mayHaveOne ? ['Some of the options come from elsewhere. If they hold a limit already, that one still applies, and nothing needs to change here.'] : []),
       `This is a cap, not pagination: rows past the first ${DEFAULT_ROW_LIMIT} are no longer returned, so check what the caller does with them before applying it.`,
       endpoint
         ? (issue.rule === 'payload/unbounded-graphql'
@@ -148,7 +151,7 @@ export function addRowLimit(code: string, limit: number, builder?: BuilderKind, 
   }
   // A knex chain the rule identified, including one continued from a variable.
   // Drizzle's select().from() reads the same and takes the same .limit().
-  const chainLibrary = uses(imports, /drizzle/) ? 'Drizzle, .limit()' : 'knex, .limit()';
+  const chainLibrary = uses(imports, /drizzle/) || (!uses(imports, /knex/) && fromTable(expr)) ? 'Drizzle, .limit()' : 'knex, .limit()';
   // `knex.raw(sql)` has no .limit(), and neither has what comes after the query was sent.
   if (chain.some(m => NOT_A_SELECT.has(m)) && !chain.includes('from')) return null;
   if (builder === 'knex') return { code: append(`.limit(${limit})`), library: chainLibrary };
@@ -214,9 +217,20 @@ export function addRowLimit(code: string, limit: number, builder?: BuilderKind, 
   return null;
 }
 
+/** `.from(users)`: a table object, which is Drizzle. knex takes the name as text. */
+function fromTable(call: any): boolean {
+  for (let n = call; n?.type === 'CallExpression' && n.callee?.type === 'MemberExpression'; n = n.callee.object) {
+    if (n.callee.property?.name === 'from') return n.arguments?.length === 1 && ['Identifier', 'MemberExpression'].includes(n.arguments[0].type);
+  }
+  return false;
+}
+
 const uses = (imports: string[], library: RegExp): boolean => imports.some(name => library.test(name));
 
-/** Add `key: limit` to the options object at argument `index`, creating it if absent. */
+/**
+ * Add `key: limit` to the options object at argument `index`, creating it if absent. What is not written out
+ * (`...pagination`, a variable) may hold a limit already, so ours goes before it, and theirs wins.
+ */
 function withOption(code: string, call: any, index: number, key: string, limit: number, library: string, padWhere = false): LimitEdit | null {
   const args: any[] = call.arguments ?? [];
   const prop = `${key}: ${limit}`;
@@ -243,6 +257,11 @@ function withOption(code: string, call: any, index: number, key: string, limit: 
     if (arg.properties.length === 0) {
       return { code: code.slice(0, arg.start) + `{ ${prop} }` + code.slice(arg.end), library };
     }
+    const spread = arg.properties.find((p: any) => p.type === 'SpreadElement');
+    if (spread) {
+      const indent = code.slice(0, spread.start).match(/\n([ \t]*)$/)?.[1];
+      return { code: code.slice(0, spread.start) + `${prop},` + (indent === undefined ? ' ' : `\n${indent}`) + code.slice(spread.start), library, mayHaveOne: true };
+    }
     const lastProp = arg.properties[arg.properties.length - 1];
     const between = code.slice(lastProp.end, arg.end - 1);
     if (between.includes(',')) {
@@ -256,9 +275,9 @@ function withOption(code: string, call: any, index: number, key: string, limit: 
   }
   if (arg.type === 'SpreadElement' || arg.type === 'ArrowFunctionExpression' || arg.type === 'FunctionExpression') return null;
 
-  // findMany(args) -> findMany({ ...args, take: 100 })
+  // findMany(args) -> findMany({ take: 100, ...args })
   const inner = code.slice(arg.start, arg.end);
-  return { code: code.slice(0, arg.start) + `{ ...${inner}, ${prop} }` + code.slice(arg.end), library };
+  return { code: code.slice(0, arg.start) + `{ ${prop}, ...${inner} }` + code.slice(arg.end), library, mayHaveOne: true };
 }
 
 function chainMethods(call: any): string[] {

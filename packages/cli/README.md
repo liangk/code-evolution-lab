@@ -4,9 +4,9 @@
 
 `code-evolution-lab` scans a project for patterns such as database queries in a loop, synchronous calls in a request handler, regexes that hang, listeners that are never removed and missing Prisma indexes.
 
-Every rule started as a study in [liangk/empirical-study](https://github.com/liangk/empirical-study): a benchmark of what the pattern costs, and a scan of real repositories. Then we went back. For each of the eleven categories we scanned the same kind of code again at fixed commits, checked what the rules reported against the source, and rebuilt them. Most of what the first versions reported was wrong, and the original articles now say so.
+Every rule started as a study in [liangk/empirical-study](https://github.com/liangk/empirical-study): a benchmark of what the pattern costs, and a scan of real repositories. Then we went back, read what the rules reported against the source, and rebuilt them. Most of what the first versions reported was wrong, and the original articles now say so.
 
-So a finding is a place to look. It is not a proven problem, and the table below says how much to trust it.
+So a finding is a place to look. It is not a proven problem, and [the table below](#how-often-is-a-finding-right) says how much to trust it.
 
 ```bash
 npx code-evolution-lab analyze .
@@ -14,40 +14,57 @@ npx code-evolution-lab analyze .
 
 It runs on your machine and needs Node.js 18 or later.
 
+## What's new in 2.0
+
+**A rule now has to earn its place in a default scan.** At least half of its findings must be real, on applications that it was not tuned on. We write down what "real" means before we read any of them, and a second reader labels the same findings without seeing the first labels. Every category that is on has passed this.
+
+| | 1.8 | 2.0 |
+|---|---|---|
+| Findings in a default scan of 51 open-source applications | over 70,000 | **1,391**, 14 in the typical one |
+| Categories in a default scan | 10 of 11 | 7 of 11 |
+| Scored on applications that the rules had not seen | nothing | **every category that is on** |
+| Suggested fixes for N+1 queries | Code for 744 of 1,125, and 231 of those didn't parse | Code only where nothing can change between the queries, which is rare. Otherwise a note on what to batch |
+
+- **Loops, DOM, caching and resource leaks are off by default.** They didn't reach half. They still run when you name them, and [this is why](#why-four-categories-are-off).
+- **Loops, bundle size, DOM and caching have new rules.** The old ones made about 65,000 of those 70,000 findings, and nearly all were wrong or didn't matter.
+- **N+1, payloads, blocking I/O, missing indexes and ReDoS report less**, and say more often why a place matters: which request handler leads to it, or which other queries need the same index.
+- **Every kind of suggested fix was checked again** on 103 applications: pasted over the code, parsed and scanned again, and then a sample was read. Reading found what the scan could not, such as a row limit that replaced the page size already there.
+
+**Upgrading from 1.x:** take a new baseline, because most old findings will show as fixed. Nine rule ids are gone, `bundle/heavy-package-import` and `dom/innerhtml-user-input` among them. The [changelog](https://github.com/liangk/code-evolution-lab/blob/main/packages/cli/CHANGELOG.md) lists them with their replacements.
+
 ## How often is a finding right?
 
-"Real" means that the finding met written criteria when it was read against the source: the work really repeats, the leak really stays, the regex really hangs.
+"Real" means that the finding met written criteria when it was read against the source: the query is worth batching, the leak really stays, the regex really hangs on a text it can get.
 
-| Category | Default scan | Checked on | First version | Now |
+| Category | Default scan | Scored on | Before | Now |
 |---|---|---|---|---|
-| [N+1 queries](https://github.com/liangk/empirical-study/tree/main/stories/01-n-plus-1-query) | On | 46 applications | 12 to 40% real | **42 of 80** worth changing. That it is a query in a loop was right in 212 of 213, in 28 repositories |
-| [ReDoS](https://github.com/liangk/empirical-study/tree/main/stories/07-redos) | On | 313 repositories | 35% hang | **131 of 133** hang |
-| [Memory leaks](https://github.com/liangk/empirical-study/tree/main/stories/06-memory-leaks) | On | 404 source trees | about 8% real | **87 of 108** real, 59 of them in ordinary use |
-| [Large payloads](https://github.com/liangk/empirical-study/tree/main/stories/03-large-payloads) | On, 4 of 6 rules | 52 applications | about 9% real | **22 of 40**, **19 of 30**, **26 of 30** and **18 of 30** for the four that are on |
-| [Blocking I/O](https://github.com/liangk/empirical-study/tree/main/stories/04-blocking-io) | On | 74 applications | about 4% real | **54 of 70** sampled. Calls that no request handler leads to are left out: about 4% of those are real |
-| [Missing indexes](https://github.com/liangk/empirical-study/tree/main/stories/02-missing-index) | On | 2,961 Prisma schemas, 52 applications | 5 of 31 right, on one project | Foreign keys: read exactly as Prisma reads them. Filters: **52 of 67** real |
+| [Memory leaks](https://github.com/liangk/empirical-study/tree/main/stories/06-memory-leaks) | On | 52 applications | about 8% real | **26 of 29** real, 19 of them in one application |
+| [Blocking I/O](https://github.com/liangk/empirical-study/tree/main/stories/04-blocking-io) | On | 74 applications | about 4% real | **54 of 70** real. Calls that no request handler leads to are left out: about 4% of those are real |
+| [Missing indexes](https://github.com/liangk/empirical-study/tree/main/stories/02-missing-index) | On, 2 of 3 rules | 52 applications | 5 of 31 right, on one project | Foreign keys: **44 of 60** real. Filters: **52 of 67** |
+| [Large payloads](https://github.com/liangk/empirical-study/tree/main/stories/03-large-payloads) | On, 4 of 6 rules | 52 applications | about 9% real | **85 of 130** real. By rule it goes from 22 of 40 to 26 of 30 |
+| [Bundle size](https://github.com/liangk/empirical-study/tree/main/stories/09-bundle-size) | On, 1 of 2 rules | 969 repositories | 9 of 68 libraries | **17 of 28** real |
+| [ReDoS](https://github.com/liangk/empirical-study/tree/main/stories/07-redos) | On | 52 applications | 35% hang | **31 of 55** hang for a second and can get a text that does it |
+| [N+1 queries](https://github.com/liangk/empirical-study/tree/main/stories/01-n-plus-1-query) | On | 46 applications | 12 to 40% real | **42 of 80** worth changing. Nearly all are a query in a loop: 212 of 213 in an earlier check |
 | [Loops](https://github.com/liangk/empirical-study/tree/main/stories/08-loops) | **Off** | 25 applications | about 4% real | **24 of 51** real |
-| [Resource leaks](https://github.com/liangk/empirical-study/tree/main/stories/05-resource-leaks) | **Off** | 359 repositories | almost none | **2 of 122** real |
-| [Bundle size](https://github.com/liangk/empirical-study/tree/main/stories/09-bundle-size) | On | 969 repositories | 9 of 68 libraries | **17 of 28** real |
-| [DOM](https://github.com/liangk/empirical-study/tree/main/stories/10-dom-manipulation) | **Off** | 1,057 repositories | 2 of 30 read, for two of three rules | **0 of 2** real |
 | [Caching](https://github.com/liangk/empirical-study/tree/main/stories/11-caching) | **Off** | 52 applications | 0 of 40 sampled, for one of two rules | **2 of 13** real |
+| [Resource leaks](https://github.com/liangk/empirical-study/tree/main/stories/05-resource-leaks) | **Off** | 359 repositories, the ones it was tuned on | almost none | **2 of 122** real |
+| [DOM](https://github.com/liangk/empirical-study/tree/main/stories/10-dom-manipulation) | **Off** | 1,057 repositories | 2 of 30 read, for two of three rules | **0 of 2** real |
 
 What these numbers rest on:
 
-- **Most rules were tuned on the code they were scored on.** Expect less on yours. The exceptions are N+1, payloads, blocking I/O, the index rule for filters, loops, bundle size, DOM and caching, scored on repositories kept apart. Those left are memory leaks, ReDoS, foreign keys and resource leaks.
-- **The reading was done with AI assistants**, against written criteria. The criteria, the labels and the scripts are in the linked folders, so you can check them.
+- **They are samples, mostly of large open-source web applications.** With 30 to 80 findings each, the true share can be more than ten points higher or lower. On other kinds of code it can be further off.
+- **Some causes of wrong findings were fixed after the scoring**, in payloads, ReDoS, foreign keys and caching. Those fixes have not been scored, so the numbers are from before them.
+- **The reading was done with AI assistants**, against written criteria. The criteria, the labels and the scripts are in the linked folders, so you can check them. For ReDoS only the counts are public, because the labels would name projects with a regex that hangs.
 - **They miss things.** The memory rules find 6 of the 31 leaks we knew of, and the loop rules 2 of 18. ReDoS leaves out regexes that need tens of thousands of characters to hang. A clean scan means that nothing obvious was found.
 - **Real is not the same as urgent.** A real N+1 on ten rows in an admin page can wait. How often the code runs and on how much data is something you know and the scanner doesn't.
 
 ### Why four categories are off
 
-Since we checked the loops, a new rule runs in a default scan only if at least half of its findings are real on repositories kept apart. We write that down before we score. The loop, DOM and caching rules didn't get there, and for resource leaks it was 2 of 122, so they run only when you name them. Mostly for the same reason: the code shows what is done, but not how often, or on how much. A loop over ten toolbar buttons and a loop over ten thousand rows look alike.
+Mostly for the same reason: the code shows what is done, but not how often, or on how much. A loop over ten toolbar buttons and a loop over ten thousand rows look alike. That doesn't make the problems unimportant. It means that a scanner can't tell which of them matter, and you can. So name the category when you are looking for one: `--category loop`.
 
 Single findings can be left out too. Blocking I/O reports only the calls that a request handler leads to, and with `--category blocking-io` you get the rest.
 
-The older categories, N+1, payloads, memory leaks and ReDoS, were scored on the code they were tuned on, so they haven't been held to that bar.
-
-In 51 open-source applications a default scan now makes [1,402 findings](https://github.com/liangk/empirical-study/blob/main/stories/03-large-payloads/results/default-scan.json), 15 in the typical one. 35% are N+1 queries, 28% large payloads, 17% missing indexes, 9% ReDoS and 8% blocking I/O.
+In the 51 applications, [a default scan's findings](https://github.com/liangk/empirical-study/blob/main/stories/07-redos/results/default-scan.json) are 35% N+1 queries, 28% large payloads, 17% missing indexes, 8% blocking I/O and 8% ReDoS. Memory leaks are 2% and bundle size is 1%.
 
 ## Commands
 
@@ -84,8 +101,8 @@ Tests, `node_modules` and build output are skipped. `.vue` files are not read.
 
 **Suggested fixes** exist for N+1, missing indexes, payload row limits, blocking I/O, memory leaks and ReDoS. Where no safe rewrite exists you get a note without code, or nothing. Read each one before you use it:
 
-- An N+1 suggestion is usually a note: what to batch, and why there is no code to paste. Only about 1 in 100 is code.
-- A row limit is a cap, not pagination: rows past it stop coming back.
+- An N+1 suggestion is nearly always a note: what to batch, and why there is no code to paste. Moving a query out of a loop is safe only if nothing can change the rows meanwhile, and that was plain in 2 of 2,815 findings.
+- A row limit is a cap, not pagination: rows past it stop coming back. If the query gets a limit from somewhere else, that one still counts.
 - A regex is rewritten only if the new one no longer hangs and accepts the same strings. That is proved, except with lookarounds and backreferences, where it is tested.
 
 ### `scan` and `compare`
@@ -146,7 +163,7 @@ A default scan leaves out the loops that are seldom worth changing: in migration
 | `memory/missing-subscription` | high | An Angular subscription to something that outlives the component |
 | `memory/missing-observer-disconnect` | high | An observer on the document, never disconnected |
 
-A missing cleanup is a leak only if something that outlives the component holds the registration, and it is made again and again. Both have to be visible in the file. One-shot timeouts and listeners on a component's own elements are not reported.
+A missing cleanup is a leak only if something that outlives the component holds the registration, and it is made again and again. Both have to be visible in the file. In 45 of 52 applications the rules found nothing. One-shot timeouts and listeners on a component's own elements are not reported.
 
 ### Missing indexes (Prisma)
 
@@ -158,7 +175,7 @@ A missing cleanup is a leak only if something that outlives the component holds 
 
 Prisma does not index foreign keys for you. In [2,720 public schemas](https://github.com/liangk/empirical-study/tree/main/stories/02-missing-index) the typical one leaves 41% of them without an index.
 
-On MySQL a foreign key is only reported with `relationMode = "prisma"`, because otherwise InnoDB creates the index itself. An index that exists only in a SQL migration isn't seen. And on a table of a few hundred rows a missing index rarely matters.
+On MySQL a foreign key is only reported with `relationMode = "prisma"`, because otherwise InnoDB creates the index itself. An index that exists only in a SQL migration isn't seen. Foreign keys are reported whether or not your queries use them: of 60 that we checked, 6 were never read by the key, and 4 were in tables that stay small. And on a table of a few hundred rows a missing index rarely matters.
 
 **Cost:** on a table of a million rows, finding the rows of one foreign key took 41 ms without an index and 0.3 ms with one. That is one table size, on one machine.
 
@@ -182,9 +199,11 @@ Most lists without a limit never get long: roles, settings, a user's API keys. T
 | Rule | Severity | Reports |
 |---|---|---|
 | `redos/dangerous-pattern` | medium to high | A regex whose work explodes on short input. `high` when every extra character multiplies it, as in `(a+)+$` |
-| `redos/regex-user-input` | medium to critical | Such a regex applied to request data. Here slower-growing ones count too |
+| `redos/regex-user-input` | medium to critical | Such a regex applied to request data. With `--category redos` also the slower ones that only a long request body can make hang: 0 of 5 of those were real |
 
-The rules prove it by counting the steps of a small matcher. They never run your regex. They don't know whether an attacker can reach it, so a finding is a regex that hangs, not a vulnerability. Patterns like `\s+$`, which need tens of thousands of characters, are left out unless they read request data.
+The rules prove it by counting the steps of a small matcher. They never run your regex. They don't know whether an attacker can reach it, so a finding is a regex that hangs, not a vulnerability. Of 55 that we read, 17 were in code that isn't the product, or only ever get a short or fixed text. Another 7 took between 0.7 and 1 second on our machine, and on a faster one some of the 31 that count would too. Patterns like `\s+$`, which need tens of thousands of characters, are left out of a default scan.
+
+**Cost:** it depends on the text. `(a+)+$` takes over a second on 32 characters. The ones reported as `medium` need up to 2,000.
 
 ### Loops (off by default)
 
@@ -289,14 +308,14 @@ A finding in `results.json`:
 | `analyze` | there is a `critical` finding. `--severity high` changes what is reported, not the exit code |
 | `compare` | the score is lower than the baseline's. A few new findings in a large project may not move it |
 
-To fail on something narrower, read the JSON. This stops on any N+1:
+To fail on something narrower, read the JSON. This stops on any memory leak:
 
 ```yaml
-- run: npx code-evolution-lab analyze . --category n1 --json --no-files > n1.json || true
-- run: node -e "const n = require('./n1.json').issues.length; if (n) { console.error(n + ' N+1 queries'); process.exit(1); }"
+- run: npx code-evolution-lab analyze . --json --no-files > report.json || true
+- run: node -e "const n = require('./report.json').issues.filter((i) => i.category === 'memory').length; if (n) { console.error(n + ' memory leaks'); process.exit(1); }"
 ```
 
-Choose rules you'd trust to stop a colleague's work. By the table above, that means N+1, ReDoS and memory leaks.
+Choose rules you'd trust to stop a colleague's work. By the table above, that means memory leaks, blocking I/O and missing indexes. Filter the report as shown: `--category` would add the findings that a default scan leaves out.
 
 For pull requests there is a [GitHub Action](https://github.com/liangk/code-evolution-lab/tree/main/packages/github-action), which reports only on the files that changed.
 

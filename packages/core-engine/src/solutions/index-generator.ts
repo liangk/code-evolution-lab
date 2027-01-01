@@ -50,12 +50,14 @@ export class IndexSolutionGenerator extends BaseSolutionGenerator {
     const patched = addIndexToModel(block, wanted.model, wanted.columns);
     if (!patched) return [];
 
+    // Migrations are for SQL databases.
+    const mongo = /@db\.ObjectId\b/.test(block);
     const reasoning = [
-      `Add @@index([${wanted.columns.join(', ')}]) to model ${wanted.model} in schema.prisma, then create a migration with \`npx prisma migrate dev\`.`,
+      `Add @@index([${wanted.columns.join(', ')}]) to model ${wanted.model} in schema.prisma, then ${mongo ? 'apply it with \`npx prisma db push\`' : 'create a migration with \`npx prisma migrate dev\`'}.`,
       wanted.columns.length > 1
         ? 'Column order matters: an index serves a filter only on a leading prefix of its columns. Put columns compared with equality before columns compared with a range (gt, lt, gte, lte).'
         : null,
-      'On a large table in production, a plain CREATE INDEX blocks writes while it builds. On Postgres, generate the migration with --create-only and build the index CONCURRENTLY instead.',
+      mongo ? null : 'On a large table in production, a plain CREATE INDEX blocks writes while it builds. On Postgres, generate the migration with --create-only and build the index CONCURRENTLY instead.',
     ].filter(Boolean).join('\n');
 
     return [

@@ -10,25 +10,36 @@ npm install @code-evolution/core-engine
 
 Node.js 18 or later. Types are included.
 
+## What's new in 2.0
+
+- **A rule runs by default only if at least half of its findings were real** on applications that it was not tuned on. 22 of the 38 rules do. In 1.8 nothing had been scored that way.
+- **`loop`, `dom`, `caching` and `resource` are off by default.** Name the category to run them.
+- **A single finding can be off by default too.** Scans that name no category or rule leave out every issue with `experimental: true`.
+- **New rules** for loops, bundle size, DOM and caching. Nine old rule ids are gone.
+- **The N+1 generator is rewritten.** The solution types `batch-query-before-loop`, `prisma-include`, `sequelize-include` and `memoization` are replaced by `n1-batch`, with code, and `n1-refactor`, a note.
+- **For your own rules:** `experimental: 'by-id'` is new, and `detect()` or `finalize()` can mark single findings as experimental.
+
+A default scan of 51 open-source applications makes 1,391 findings instead of more than 70,000. Take new baselines after upgrading. The [changelog](https://github.com/liangk/code-evolution-lab/blob/main/packages/cli/CHANGELOG.md) has the full list, with replacements for the rules that are gone.
+
 ## Before you build on it
 
-The 38 rules come from eleven studies in [liangk/empirical-study](https://github.com/liangk/empirical-study). For every category we checked what the rules report against the source, and rebuilt them, because most of what the first versions reported was wrong. This is where they stand:
+The 38 rules come from eleven studies in [liangk/empirical-study](https://github.com/liangk/empirical-study). For every category we checked what the rules report against the source, and rebuilt them, because most of what the first versions reported was wrong. This is where they stand, on applications kept apart for scoring:
 
 | Category | Default scan | Findings that are real |
 |---|---|---|
-| `n1` | On | 42 of 80 are worth changing, in 46 applications kept apart for scoring. 212 of 213 were a query in a loop, in 28 repositories |
-| `redos` | On | 131 of 133 can be made to hang. Whether an attacker can reach them is not checked |
-| `memory` | On | 87 of 108 |
-| `payload` | On, four of six rules | 22 of 40, 19 of 30, 26 of 30 and 18 of 30, in 52 applications kept apart |
-| `blocking-io` | On, for calls that a request handler leads to | 54 of 70 sampled, in 74 applications kept apart for scoring |
-| `index` | On | Foreign keys are read exactly as Prisma reads them. Filters: 52 of 67, in 52 applications kept apart. Sorts, 0 of 2, are off |
+| `memory` | On | 26 of 29, 19 of them in one application |
+| `blocking-io` | On, for calls that a request handler leads to | 54 of 70 |
+| `index` | On, two of three rules | Foreign keys 44 of 60, filters 52 of 67. Sorts, 0 of 2, are off |
+| `payload` | On, four of six rules | 22 of 40, 19 of 30, 26 of 30 and 18 of 30 |
+| `bundle` | On, one of two rules | 17 of 28 |
+| `redos` | On | 31 of 55 hang for a second and can get a text that does it. Whether an attacker can reach them is not checked |
+| `n1` | On | 42 of 80 are worth changing |
 | `loop` | **Off** | 24 of 51 for two rules, about 4% for the other five |
-| `resource` | **Off** | 2 of 122 |
-| `bundle` | On, one of two rules | 17 of 28, on repositories kept apart for scoring |
-| `dom` | **Off** | 0 of 2, in 1,057 repositories kept apart for scoring |
-| `caching` | **Off** | 2 of 13, in 52 applications kept apart for scoring |
+| `caching` | **Off** | 2 of 13 |
+| `resource` | **Off** | 2 of 122, on the code it was tuned on |
+| `dom` | **Off** | 0 of 2 |
 
-Memory leaks, ReDoS and foreign keys were scored on the code they were tuned on, so expect less on yours. They also miss things. The [command line tool's README](https://github.com/liangk/code-evolution-lab/tree/main/packages/cli#how-often-is-a-finding-right) has the details, every rule, and the known problems.
+These are samples, so the true share can be more than ten points off. The rules also miss things. The [command line tool's README](https://github.com/liangk/code-evolution-lab/tree/main/packages/cli#how-often-is-a-finding-right) has the details, every rule, and the known problems.
 
 If you show findings to other people, show this too. A list where half is wrong is useful to someone who knows it, and a waste of time to someone who doesn't.
 
@@ -99,11 +110,11 @@ This adds a `solutions` array to each finding that has one.
 |---|---|
 | `index`, `payload` (row limits), `blocking-io`, `memory` | Code to put in place of `codeBefore`, tested by applying it and scanning again: the finding is gone |
 | `redos` | A regex that no longer hangs on short input and accepts the same strings. Proved, except with lookarounds and backreferences, where it is tested |
-| `n1` | For a few plain loops (12 of 1,125 findings in 51 applications), the loop with its queries batched. For the rest, a note that says what to batch and why there is no code |
+| `n1` | A note that says what to batch, and why there is no code. Code only if nothing in the loop could change the rows between the queries: 2 of 2,815 findings in 103 applications |
 | `resource` | A note on what to check, without code |
 | `loop`, `bundle`, `dom`, `caching` | Nothing beyond `recommendation` |
 
-Where no safe rewrite exists, `n1`, `blocking-io`, `memory` and `redos` return a note without code, and the others return nothing. A finding that goes away is not proof that the code behaves the same. A row limit, for one, cuts off the rows after it.
+Where no safe rewrite exists, `n1`, `blocking-io`, `memory` and `redos` return a note without code, and the others return nothing. A finding that goes away is not proof that the code behaves the same. A row limit, for one, cuts off the rows after it. We pasted and scanned every suggestion on 103 applications and then read a sample of each kind, because a scan can't see a wrong result. Read yours too.
 
 ## Prisma schemas
 

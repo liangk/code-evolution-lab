@@ -4105,9 +4105,50 @@ function detectQueryIssues(filePath, content, _ast) {
     collectQuerySites(filePath, content);
     return [];
 }
+/**
+ * A foreign key of several columns, where an index leads with the one that is enough to find the parent: `accountId` of
+ * [accountId, userId], if the ids of accounts are generated. A second index would hardly save anything.
+ */
+function narrowedByOneColumn(issue) {
+    const columns = issue.title.match(/^Foreign key \[([^\]]+)\]/)?.[1].split(', ');
+    if (!columns || !issue.codeBefore)
+        return false;
+    const list = (text) => text?.split(',').map((c) => c.trim()) ?? [];
+    for (const line of stripComments(issue.codeBefore).split('\n')) {
+        const fields = list(line.match(/@relation\([^)]*\bfields:\s*\[([^\]]*)\]/)?.[1]);
+        if (fields.join() !== columns.join())
+            continue;
+        const references = list(line.match(/\breferences:\s*\[([^\]]*)\]/)?.[1]);
+        const parent = definitions.get(line.trim().split(/\s+/)[1]?.replace('?', ''))?.[0];
+        const child = [...parseSchema(issue.codeBefore).values()][0];
+        if (!parent || !child)
+            return false;
+        return fields.some((field, n) => servesField(child, field)
+            && new RegExp(String.raw `^\s*${references[n]}\s.*(@id\b|@unique\b|@default\((uuid|cuid|ulid|nanoid|autoincrement|auto|dbgenerated)\()`, 'm').test(stripComments(parent.source)));
+    }
+    return false;
+}
+/** An application can keep the same model in several schemas: one per database, or a template they are made from. */
+function mergeCopies(issues) {
+    const first = new Map();
+    return issues.filter((i) => {
+        if (i.rule !== 'index/missing-fk-index')
+            return true;
+        const key = `${i.title}\n${(i.codeBefore ?? '').replace(/\s+/g, ' ')}`;
+        const other = first.get(key);
+        if (!other) {
+            first.set(key, i);
+            return true;
+        }
+        if (other.file === i.file)
+            return true;
+        other.description += ` The same model is in ${i.file.replace(/\\/g, '/')} too.`;
+        return false;
+    });
+}
 /** One finding per index that is missing, at the first query that needs it. */
 function finalizeIndexIssues(issues) {
-    const out = issues.filter((i) => i.rule !== 'index/missing-fk-index' || !indexedByDatabase.has(folderOf(i.file)));
+    const out = mergeCopies(issues.filter((i) => i.rule !== 'index/missing-fk-index' || !(indexedByDatabase.has(folderOf(i.file)) || narrowedByOneColumn(i))));
     // One index can serve several queries: `email` for { email, expires } and for { email, createdAt }.
     const groups = [];
     for (const site of sites) {
@@ -9345,7 +9386,7 @@ exports.payloadRules = [
  * What counts as explosive is worked out in regex-backtracking.ts and has been checked
  * against V8. Most regexes that can be made slow need tens of thousands of characters
  * (`/\s+$/`), so by itself a pattern is reported only if a few thousand are enough. On
- * request data, which can be that long, the slower kind is reported too.
+ * request data that can be that long, the slower kind is reported too, outside a default scan.
  *
  * Before that, dangerous-pattern matched shapes in the pattern's text, and
  * regex-user-input reported every regex near a name like `data`, safe or not.
@@ -9354,20 +9395,22 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.redosRules = exports.BODY = exports.SHORT = void 0;
+exports.redosRules = exports.HEAD = exports.BODY = exports.SHORT = void 0;
 exports.regexOf = regexOf;
 const traverse_1 = __importDefault(__nccwpck_require__(8254));
 const regex_backtracking_1 = __nccwpck_require__(3784);
 const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
-/** Longest input at which a pattern is reported on its own, and on request data (Express's JSON limit is 100 kB). */
+/** Longest input at which a pattern is reported on its own, in a request body (Express's JSON limit is 100 kB), and in
+ *  the rest of a request: Node refuses one whose address and headers together are over 16 KB. */
 exports.SHORT = 2000;
 exports.BODY = 100000;
+exports.HEAD = 16384;
 // Code that does not run in a product, as in the resource and memory rules.
 const NOT_PRODUCT_PATH = new RegExp([
     String.raw `(^|/)(test|tests|__tests__|spec|specs|__mocks__|__fixtures__|fixtures|cypress|e2e|integration-tests?|test-utils?)(/|$)`,
     String.raw `[._-](test|spec|e2e|stories|bench)\.[cm]?[jt]sx?$`,
     String.raw `(^|/)(examples?|samples?|sandbox|playground|benchmarks?|demos?|docs?|website)(/|$)`,
-    String.raw `(^|/)(scripts|bin|vendors?|third[_-]?party|\.[^/]+)(/|$)|\.min\.[cm]?js$`,
+    String.raw `(^|/)(scripts|bin|build-?tools|vendors?|third[_-]?party|\.[^/]+)(/|$)|\.min\.[cm]?js$|(^|/)jquery[.\w-]*\.js$`,
     String.raw `(^|/)(gulpfile|gruntfile|[\w.-]+\.config)\.[cm]?[jt]s$`,
 ].join('|'), 'i');
 function looksMinified(content) {
@@ -9378,6 +9421,7 @@ function snippetAt(code, line) {
 }
 const REQUEST = new Set(['req', 'request', 'ctx']);
 const REQUEST_DATA = new Set(['body', 'rawBody', 'query', 'querystring', 'params', 'headers', 'cookies', 'url', 'originalUrl', 'path', 'hostname', 'search']);
+const IN_BODY = new Set(['body', 'rawBody']);
 const REQUEST_GETTERS = new Set(['get', 'header', 'param']);
 /** `const` and friends, by name; null when a name is declared more than once in the file. */
 function collectBindings(ast) {
@@ -9400,14 +9444,14 @@ function collectBindings(ast) {
     });
     return out;
 }
-/** Is this value read from a request? Follows one variable. */
-function isRequestData(node, bindings, hops = 1) {
+/** How long this value can be if it is read from a request, 0 if it is not. Follows one variable. */
+function requestLength(node, bindings, hops = 1) {
     let n = node;
     for (;;) {
         if (!n)
-            return false;
+            return 0;
         if (n.type === 'LogicalExpression' || n.type === 'BinaryExpression')
-            return isRequestData(n.left, bindings, hops) || isRequestData(n.right, bindings, hops);
+            return Math.max(requestLength(n.left, bindings, hops), requestLength(n.right, bindings, hops));
         if (['TSAsExpression', 'TSNonNullExpression', 'ParenthesizedExpression', 'AwaitExpression'].includes(n.type)) {
             n = n.expression ?? n.argument;
             continue;
@@ -9419,9 +9463,9 @@ function isRequestData(node, bindings, hops = 1) {
                 continue;
             }
             if (!c.object)
-                return false;
+                return 0;
             if (c.object.type === 'Identifier' && REQUEST.has(c.object.name) && REQUEST_GETTERS.has(c.property.name))
-                return true;
+                return exports.HEAD;
             n = c.object; // req.body.name.trim()
             continue;
         }
@@ -9429,13 +9473,13 @@ function isRequestData(node, bindings, hops = 1) {
             const o = n.object;
             const root = (o.type === 'Identifier' && REQUEST.has(o.name)) || (o.property && REQUEST.has(o.property.name));
             if (root && REQUEST_DATA.has(n.property.name))
-                return true;
+                return IN_BODY.has(n.property.name) ? exports.BODY : exports.HEAD;
             n = o;
             continue;
         }
         if (n.type === 'Identifier' && hops > 0)
-            return isRequestData(bindings[n.name]?.node, bindings, hops - 1);
-        return false;
+            return requestLength(bindings[n.name]?.node, bindings, hops - 1);
+        return 0;
     }
 }
 /** Pattern and flags of a regex literal or a RegExp() with constant arguments. */
@@ -9491,6 +9535,9 @@ function detectRedosIssues(filePath, content, ast) {
             codeBefore,
             studyReference: 'Study 10',
             confidence: found.kind === 'exponential' ? 0.95 : short ? 0.9 : 0.7,
+            // The slow kind, which only request data can make long enough, is left out of a default scan: 0 of 5 were real on
+            // applications that the rules had not seen.
+            ...(short ? {} : { experimental: true }),
         });
     };
     try {
@@ -9508,10 +9555,11 @@ function detectRedosIssues(filePath, content, ast) {
                 const [regexNode, input] = onRegex ? [callee.object, args[0]] : [args[0], callee.object];
                 const held = regexNode?.type === 'Identifier' ? names()[regexNode.name]?.node : regexNode;
                 const regex = regexOf(held);
-                if (!regex || !isRequestData(input, names()))
+                const longest = regex ? requestLength(input, names()) : 0;
+                if (!regex || !longest)
                     return;
                 const found = (0, regex_backtracking_1.findBacktracking)(regex.pattern, regex.flags);
-                if (!found || (found.kind === 'polynomial' && found.hangsAt > exports.BODY))
+                if (!found || (found.kind === 'polynomial' && found.hangsAt > longest))
                     return;
                 onRequest.add(held);
                 report(path.node, regex, found, method, held === regexNode ? source(held, onRegex ? callee : null, path.node) : source(held, null, null));
@@ -10184,6 +10232,9 @@ function analyze(source, flags) {
                 if (worst && hangsAt >= worst.hangsAt)
                     continue;
                 if (b !== Infinity && hangsAt < 5000 && !(steps(t, n2 * 2, suffix, 3e6) > b * 3))
+                    continue;
+                // The same for a slow one, over a longer stretch: `{8,100}` still grows between 60 and 120 characters.
+                if (b !== Infinity && hangsAt >= 5000 && !(steps(t, n2 * 16, suffix, 3e6) > b * 100))
                     continue;
                 worst = { kind: 'polynomial', text: { ...t, suffix }, hangsAt };
             }
@@ -11668,12 +11719,14 @@ class IndexSolutionGenerator extends base_generator_1.BaseSolutionGenerator {
         const patched = addIndexToModel(block, wanted.model, wanted.columns);
         if (!patched)
             return [];
+        // Migrations are for SQL databases.
+        const mongo = /@db\.ObjectId\b/.test(block);
         const reasoning = [
-            `Add @@index([${wanted.columns.join(', ')}]) to model ${wanted.model} in schema.prisma, then create a migration with \`npx prisma migrate dev\`.`,
+            `Add @@index([${wanted.columns.join(', ')}]) to model ${wanted.model} in schema.prisma, then ${mongo ? 'apply it with \`npx prisma db push\`' : 'create a migration with \`npx prisma migrate dev\`'}.`,
             wanted.columns.length > 1
                 ? 'Column order matters: an index serves a filter only on a leading prefix of its columns. Put columns compared with equality before columns compared with a range (gt, lt, gte, lte).'
                 : null,
-            'On a large table in production, a plain CREATE INDEX blocks writes while it builds. On Postgres, generate the migration with --create-only and build the index CONCURRENTLY instead.',
+            mongo ? null : 'On a large table in production, a plain CREATE INDEX blocks writes while it builds. On Postgres, generate the migration with --create-only and build the index CONCURRENTLY instead.',
         ].filter(Boolean).join('\n');
         return [
             this.createSolution(issue.id || '', 1, 'prisma-schema-index', patched, 95, reasoning, 'low'),
@@ -11946,7 +11999,9 @@ exports.MemorySolutionGenerator = MemorySolutionGenerator;
  *                                                                        createMany, deleteMany, updateMany
  *
  * and only if every query of the finding can go, the key comes from the item alone, and nothing else in the loop
- * touches the same model, because a row loaded before the loop would then be out of date.
+ * touches the same model or is waited for. Otherwise a row loaded before the loop could be out of date when it is used:
+ * three of the four loops that first got code in applications we had not seen read each row again on purpose, right
+ * before a payment or a deletion.
  *
  * Everything else gets a note (`n1-refactor`, risk high, no code) that names the queries, says what to batch them
  * into, and says why there is no code to paste. Most findings are of that kind: what the loop does between two
@@ -12123,6 +12178,11 @@ function rewrite(code, queries) {
         read.notes.forEach(n => notes.add(n));
         if (read.risk === 'medium')
             risk = 'medium';
+    }
+    // Last, because the other reasons say more.
+    const reads = new Set(calls.map(c => c.node));
+    if (some(loop.body, n => n.type === 'YieldExpression' || n.type === 'ForOfStatement' && n.await || (n.type === 'AwaitExpression' && !reads.has(n.argument)))) {
+        throw new NoRewrite('the loop also waits for other work, and a row loaded before it could be out of date by then');
     }
     if (new Set(setup).size !== setup.length)
         throw new NoRewrite('the same query runs twice in a round');
@@ -12518,6 +12578,7 @@ class PayloadSolutionGenerator extends base_generator_1.BaseSolutionGenerator {
         const endpoint = issue.rule === 'payload/api-response' || issue.rule === 'payload/unbounded-graphql';
         const reasoning = [
             `Cap the query at ${exports.DEFAULT_ROW_LIMIT} rows (${edit.library}).`,
+            ...(edit.mayHaveOne ? ['Some of the options come from elsewhere. If they hold a limit already, that one still applies, and nothing needs to change here.'] : []),
             `This is a cap, not pagination: rows past the first ${exports.DEFAULT_ROW_LIMIT} are no longer returned, so check what the caller does with them before applying it.`,
             endpoint
                 ? (issue.rule === 'payload/unbounded-graphql'
@@ -12592,7 +12653,7 @@ function addRowLimit(code, limit, builder, imports = []) {
     }
     // A knex chain the rule identified, including one continued from a variable.
     // Drizzle's select().from() reads the same and takes the same .limit().
-    const chainLibrary = uses(imports, /drizzle/) ? 'Drizzle, .limit()' : 'knex, .limit()';
+    const chainLibrary = uses(imports, /drizzle/) || (!uses(imports, /knex/) && fromTable(expr)) ? 'Drizzle, .limit()' : 'knex, .limit()';
     // `knex.raw(sql)` has no .limit(), and neither has what comes after the query was sent.
     if (chain.some(m => NOT_A_SELECT.has(m)) && !chain.includes('from'))
         return null;
@@ -12663,8 +12724,19 @@ function addRowLimit(code, limit, builder, imports = []) {
         return { code: append(`.limit(${limit})`), library: chainLibrary };
     return null;
 }
+/** `.from(users)`: a table object, which is Drizzle. knex takes the name as text. */
+function fromTable(call) {
+    for (let n = call; n?.type === 'CallExpression' && n.callee?.type === 'MemberExpression'; n = n.callee.object) {
+        if (n.callee.property?.name === 'from')
+            return n.arguments?.length === 1 && ['Identifier', 'MemberExpression'].includes(n.arguments[0].type);
+    }
+    return false;
+}
 const uses = (imports, library) => imports.some(name => library.test(name));
-/** Add `key: limit` to the options object at argument `index`, creating it if absent. */
+/**
+ * Add `key: limit` to the options object at argument `index`, creating it if absent. What is not written out
+ * (`...pagination`, a variable) may hold a limit already, so ours goes before it, and theirs wins.
+ */
 function withOption(code, call, index, key, limit, library, padWhere = false) {
     const args = call.arguments ?? [];
     const prop = `${key}: ${limit}`;
@@ -12691,6 +12763,11 @@ function withOption(code, call, index, key, limit, library, padWhere = false) {
         if (arg.properties.length === 0) {
             return { code: code.slice(0, arg.start) + `{ ${prop} }` + code.slice(arg.end), library };
         }
+        const spread = arg.properties.find((p) => p.type === 'SpreadElement');
+        if (spread) {
+            const indent = code.slice(0, spread.start).match(/\n([ \t]*)$/)?.[1];
+            return { code: code.slice(0, spread.start) + `${prop},` + (indent === undefined ? ' ' : `\n${indent}`) + code.slice(spread.start), library, mayHaveOne: true };
+        }
         const lastProp = arg.properties[arg.properties.length - 1];
         const between = code.slice(lastProp.end, arg.end - 1);
         if (between.includes(',')) {
@@ -12704,9 +12781,9 @@ function withOption(code, call, index, key, limit, library, padWhere = false) {
     }
     if (arg.type === 'SpreadElement' || arg.type === 'ArrowFunctionExpression' || arg.type === 'FunctionExpression')
         return null;
-    // findMany(args) -> findMany({ ...args, take: 100 })
+    // findMany(args) -> findMany({ take: 100, ...args })
     const inner = code.slice(arg.start, arg.end);
-    return { code: code.slice(0, arg.start) + `{ ...${inner}, ${prop} }` + code.slice(arg.end), library };
+    return { code: code.slice(0, arg.start) + `{ ${prop}, ...${inner} }` + code.slice(arg.end), library, mayHaveOne: true };
 }
 function chainMethods(call) {
     const out = [];

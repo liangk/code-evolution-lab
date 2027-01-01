@@ -137,3 +137,45 @@ describe('schemas', () => {
     expect(issues.filter((i) => i.file === 'src/a.ts')).toEqual([]);
   });
 });
+
+describe('foreign keys, on applications that the rules had not seen', () => {
+  const schema = (child: string, parentId = '@default(uuid())') => `
+datasource db {
+  provider = "postgresql"
+}
+model Account {
+  id     String ${parentId}
+  userId String
+  tags   Tagging[]
+  @@id([id, userId])
+}
+model Tagging {
+  accountId String
+  userId    String
+  tagId     String
+  account   Account @relation(fields: [accountId, userId], references: [id, userId])
+  ${child}
+}`;
+  const found = (files: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), 'index-'));
+    for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), text); }
+    const registry = new RuleRegistry();
+    registry.registerAll(indexRules);
+    const { issues } = analyzeDirectory({ targetPath: dir }, registry);
+    rmSync(dir, { recursive: true });
+    return issues;
+  };
+
+  it('takes an index on the generated id of the parent as enough for a key of two columns', () => {
+    expect(found({ 'schema.prisma': schema('@@id([accountId, tagId, userId])') })).toHaveLength(0);
+    expect(found({ 'schema.prisma': schema('@@id([userId, tagId])') })).toHaveLength(1);
+    expect(found({ 'schema.prisma': schema('@@id([accountId, tagId, userId])', '') })).toHaveLength(1);   // an id such as a line number
+  });
+
+  it('reports a model that is in two schemas once', () => {
+    const issues = found({ 'prisma/template.prisma': schema('@@id([tagId])'), 'prisma/postgres/schema.prisma': schema('@@id([tagId])') });
+    expect(issues).toHaveLength(1);
+    expect(issues[0].description).toContain('The same model is in');
+    expect(found({ 'a/schema.prisma': schema('@@id([tagId])'), 'b/schema.prisma': schema('@@id([tagId, userId])') })).toHaveLength(2);
+  });
+});

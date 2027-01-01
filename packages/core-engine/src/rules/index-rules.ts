@@ -668,9 +668,44 @@ function detectQueryIssues(filePath: string, content: string, _ast: any): Diagno
   return [];
 }
 
+/**
+ * A foreign key of several columns, where an index leads with the one that is enough to find the parent: `accountId` of
+ * [accountId, userId], if the ids of accounts are generated. A second index would hardly save anything.
+ */
+function narrowedByOneColumn(issue: DiagnosticIssue): boolean {
+  const columns = issue.title.match(/^Foreign key \[([^\]]+)\]/)?.[1].split(', ');
+  if (!columns || !issue.codeBefore) return false;
+  const list = (text?: string) => text?.split(',').map((c) => c.trim()) ?? [];
+  for (const line of stripComments(issue.codeBefore).split('\n')) {
+    const fields = list(line.match(/@relation\([^)]*\bfields:\s*\[([^\]]*)\]/)?.[1]);
+    if (fields.join() !== columns.join()) continue;
+    const references = list(line.match(/\breferences:\s*\[([^\]]*)\]/)?.[1]);
+    const parent = definitions.get(line.trim().split(/\s+/)[1]?.replace('?', ''))?.[0];
+    const child = [...parseSchema(issue.codeBefore).values()][0];
+    if (!parent || !child) return false;
+    return fields.some((field, n) => servesField(child, field)
+      && new RegExp(String.raw`^\s*${references[n]}\s.*(@id\b|@unique\b|@default\((uuid|cuid|ulid|nanoid|autoincrement|auto|dbgenerated)\()`, 'm').test(stripComments(parent.source)));
+  }
+  return false;
+}
+
+/** An application can keep the same model in several schemas: one per database, or a template they are made from. */
+function mergeCopies(issues: DiagnosticIssue[]): DiagnosticIssue[] {
+  const first = new Map<string, DiagnosticIssue>();
+  return issues.filter((i) => {
+    if (i.rule !== 'index/missing-fk-index') return true;
+    const key = `${i.title}\n${(i.codeBefore ?? '').replace(/\s+/g, ' ')}`;
+    const other = first.get(key);
+    if (!other) { first.set(key, i); return true; }
+    if (other.file === i.file) return true;
+    other.description += ` The same model is in ${i.file.replace(/\\/g, '/')} too.`;
+    return false;
+  });
+}
+
 /** One finding per index that is missing, at the first query that needs it. */
 export function finalizeIndexIssues(issues: DiagnosticIssue[]): DiagnosticIssue[] {
-  const out = issues.filter((i) => i.rule !== 'index/missing-fk-index' || !indexedByDatabase.has(folderOf(i.file)));
+  const out = mergeCopies(issues.filter((i) => i.rule !== 'index/missing-fk-index' || !(indexedByDatabase.has(folderOf(i.file)) || narrowedByOneColumn(i))));
   // One index can serve several queries: `email` for { email, expires } and for { email, createdAt }.
   const groups: Array<{ sites: QuerySite[]; columns: string[] }> = [];
   for (const site of sites) {

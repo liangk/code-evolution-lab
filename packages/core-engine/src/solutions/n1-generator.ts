@@ -18,7 +18,9 @@
  *                                                                        createMany, deleteMany, updateMany
  *
  * and only if every query of the finding can go, the key comes from the item alone, and nothing else in the loop
- * touches the same model, because a row loaded before the loop would then be out of date.
+ * touches the same model or is waited for. Otherwise a row loaded before the loop could be out of date when it is used:
+ * three of the four loops that first got code in applications we had not seen read each row again on purpose, right
+ * before a payment or a deletion.
  *
  * Everything else gets a note (`n1-refactor`, risk high, no code) that names the queries, says what to batch them
  * into, and says why there is no code to paste. Most findings are of that kind: what the loop does between two
@@ -197,6 +199,11 @@ function rewrite(code: string, queries: Query[]): BatchEdit {
     what.push(`${call.method}() ran once for each item. Now one ${read.batchName} before the loop loads the rows, and the loop reads them from ${map}.`);
     read.notes.forEach(n => notes.add(n));
     if (read.risk === 'medium') risk = 'medium';
+  }
+  // Last, because the other reasons say more.
+  const reads = new Set(calls.map(c => c.node));
+  if (some(loop.body, n => n.type === 'YieldExpression' || n.type === 'ForOfStatement' && n.await || (n.type === 'AwaitExpression' && !reads.has(n.argument)))) {
+    throw new NoRewrite('the loop also waits for other work, and a row loaded before it could be out of date by then');
   }
   if (new Set(setup).size !== setup.length) throw new NoRewrite('the same query runs twice in a round');
   notes.add('The rows are read once, before the loop. If something the loop calls changes them, keep the query inside.');

@@ -35,7 +35,7 @@ describe('every suggestion removes its own finding', () => {
   it.each([
     ['Prisma, no arguments', PRISMA + `export async function all() { const u = await prisma.user.findMany(); use(u); }`, 'prisma.user.findMany({ take: 100 })'],
     ['Prisma, with where', PRISMA + `export async function f() { const u = await prisma.user.findMany({ where: { active: true } }); use(u); }`, 'prisma.user.findMany({ where: { active: true }, take: 100 })'],
-    ['Prisma, options in a variable', PRISMA + `export async function f(args) { const u = await prisma.user.findMany(args); use(u); }`, 'prisma.user.findMany({ ...args, take: 100 })'],
+    ['Prisma, options in a variable', PRISMA + `export async function f(args) { const u = await prisma.user.findMany(args); use(u); }`, 'prisma.user.findMany({ take: 100, ...args })'],
     ['Prisma, returned', PRISMA + `export async function f() { return prisma.post.findMany({ orderBy: { createdAt: 'desc' } }); }`, `prisma.post.findMany({ orderBy: { createdAt: 'desc' }, take: 100 })`],
     ['Sequelize findAll', `import { Model } from 'sequelize';\nexport async function f() { const r = await Order.findAll({ where: { status: 'open' } }); use(r); }`, `Order.findAll({ where: { status: 'open' }, limit: 100 })`],
     ['TypeORM repository find', `export class S { async f() { const r = await this.userRepository.find({ where: { active: true } }); use(r); } }`, 'this.userRepository.find({ where: { active: true }, take: 100 })'],
@@ -55,6 +55,29 @@ describe('every suggestion removes its own finding', () => {
     const { solution, after } = await fixOnce(code);
     expect(solution.code).toBe(expected);
     expect(after).toEqual([]);
+  });
+
+  it('puts the limit before options that are not written out, so that a limit in them wins', async () => {
+    const code = PRISMA + `export async function f(page) {
+  const u = await prisma.customer.findMany({
+    where: { active: true },
+    ...page,
+  });
+  use(u);
+}`;
+    const { solution, after } = await fixOnce(code);
+    expect(solution.code).toBe(`prisma.customer.findMany({
+    where: { active: true },
+    take: 100,
+    ...page,
+  })`);
+    expect(solution.explanation).toMatch(/If they hold a limit already, that one still applies/);
+    expect(after).toEqual([]);
+  });
+
+  it('calls select().from(table) Drizzle, and from("table") knex', () => {
+    expect(addRowLimit('db.select({ id: users.id }).from(users)', 100, 'knex')!.library).toMatch(/^Drizzle/);
+    expect(addRowLimit("knex.select('id').from('users')", 100, 'knex')!.library).toMatch(/^knex/);
   });
 
   it('an endpoint: api-response, with pagination advice', async () => {

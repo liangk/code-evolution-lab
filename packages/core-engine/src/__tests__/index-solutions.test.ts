@@ -16,6 +16,7 @@ import {
   parseIndexRecommendation,
 } from '../rules/index-rules';
 import { IndexSolutionGenerator, addIndexToModel } from '../solutions/index-generator';
+import { indexRecommendation } from '../rules/index-rules';
 import { generateSolutionsFor, hasSolutionGenerator } from '../solutions';
 import type { DiagnosticIssue } from '../types';
 
@@ -258,4 +259,13 @@ describe('generateSolutionsFor', () => {
     expect(solutions[0].type).toBe('prisma-schema-index');
     expect(solutions[0].riskLevel).toBe('low');
   });
+});
+
+it('does not advise a migration for MongoDB, which has none', async () => {
+  const codeBefore = 'model Attempt {\n  id     String @id @default(auto()) @map("_id") @db.ObjectId\n  userId String @db.ObjectId\n}';
+  const issue = { category: 'index', rule: 'index/missing-fk-index', codeBefore, recommendation: indexRecommendation('Attempt', ['userId']) } as any;
+  const [s] = await new IndexSolutionGenerator().generateSolutions(issue, {});
+  expect(s.code).toContain('@@index([userId])');
+  expect(s.explanation).toMatch(/npx prisma db push/);
+  expect(s.explanation).not.toMatch(/migrate|CONCURRENTLY/);
 });

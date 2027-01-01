@@ -28,7 +28,7 @@ function issue(codeBefore: string, over: Partial<DiagnosticIssue> = {}): Diagnos
 
 const SEQUELIZE_LOOP = `for (const mention of mentions) {
   const recipient = await User.findByPk(mention.modelId);
-  await send(recipient);
+  recipients.push(recipient);
 }`;
 
 /** An issue as the rule writes it, with the queries in the description. */
@@ -44,9 +44,21 @@ describe('N1SolutionGenerator: loops it rewrites', () => {
     expect(s.code).toBe(`const userById = new Map((await User.findAll({ where: { id: Array.from(mentions, (mention) => mention.modelId) } })).map(row => [String(row.id), row]));
 for (const mention of mentions) {
   const recipient = userById.get(String(mention.modelId)) ?? null;
-  await send(recipient);
+  recipients.push(recipient);
 }`);
     expect(s.explanation).toMatch(/primary key of User is called id/);
+  });
+
+  // Found in an application the generator had not seen: the row is read again right before money moves.
+  it('gives no code when the loop waits for other work, because the row could be out of date by then', async () => {
+    const s = await solve(`for (const { id } of stranded) {
+  const placement = await db.placement.findUnique({ where: { id } });
+  if (!placement || placement.status === 'pending') continue;
+  await payOut(placement);
+}`, 'Prisma.findUnique');
+    expect(s.type).toBe('n1-refactor');
+    expect(s.code).toBe('');
+    expect(s.explanation).toMatch(/also waits for other work, and a row loaded before it could be out of date/);
   });
 
   it.each([

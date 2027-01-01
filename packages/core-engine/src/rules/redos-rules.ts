@@ -8,7 +8,7 @@
  * What counts as explosive is worked out in regex-backtracking.ts and has been checked
  * against V8. Most regexes that can be made slow need tens of thousands of characters
  * (`/\s+$/`), so by itself a pattern is reported only if a few thousand are enough. On
- * request data, which can be that long, the slower kind is reported too.
+ * request data that can be that long, the slower kind is reported too, outside a default scan.
  *
  * Before that, dangerous-pattern matched shapes in the pattern's text, and
  * regex-user-input reported every regex near a name like `data`, safe or not.
@@ -20,16 +20,18 @@ import type { RuleDefinition, DiagnosticIssue } from '../types';
 
 const JS_PATTERNS = ['*.js', '*.ts', '*.jsx', '*.tsx', '*.mjs'];
 
-/** Longest input at which a pattern is reported on its own, and on request data (Express's JSON limit is 100 kB). */
+/** Longest input at which a pattern is reported on its own, in a request body (Express's JSON limit is 100 kB), and in
+ *  the rest of a request: Node refuses one whose address and headers together are over 16 KB. */
 export const SHORT = 2000;
 export const BODY = 100000;
+export const HEAD = 16384;
 
 // Code that does not run in a product, as in the resource and memory rules.
 const NOT_PRODUCT_PATH = new RegExp([
   String.raw`(^|/)(test|tests|__tests__|spec|specs|__mocks__|__fixtures__|fixtures|cypress|e2e|integration-tests?|test-utils?)(/|$)`,
   String.raw`[._-](test|spec|e2e|stories|bench)\.[cm]?[jt]sx?$`,
   String.raw`(^|/)(examples?|samples?|sandbox|playground|benchmarks?|demos?|docs?|website)(/|$)`,
-  String.raw`(^|/)(scripts|bin|vendors?|third[_-]?party|\.[^/]+)(/|$)|\.min\.[cm]?js$`,
+  String.raw`(^|/)(scripts|bin|build-?tools|vendors?|third[_-]?party|\.[^/]+)(/|$)|\.min\.[cm]?js$|(^|/)jquery[.\w-]*\.js$`,
   String.raw`(^|/)(gulpfile|gruntfile|[\w.-]+\.config)\.[cm]?[jt]s$`,
 ].join('|'), 'i');
 
@@ -43,6 +45,7 @@ function snippetAt(code: string, line: number): string {
 
 const REQUEST = new Set(['req', 'request', 'ctx']);
 const REQUEST_DATA = new Set(['body', 'rawBody', 'query', 'querystring', 'params', 'headers', 'cookies', 'url', 'originalUrl', 'path', 'hostname', 'search']);
+const IN_BODY = new Set(['body', 'rawBody']);
 const REQUEST_GETTERS = new Set(['get', 'header', 'param']);
 
 interface Bindings { [name: string]: { node: any; key?: string } | null }
@@ -63,30 +66,30 @@ function collectBindings(ast: any): Bindings {
   return out;
 }
 
-/** Is this value read from a request? Follows one variable. */
-function isRequestData(node: any, bindings: Bindings, hops = 1): boolean {
+/** How long this value can be if it is read from a request, 0 if it is not. Follows one variable. */
+function requestLength(node: any, bindings: Bindings, hops = 1): number {
   let n = node;
   for (;;) {
-    if (!n) return false;
-    if (n.type === 'LogicalExpression' || n.type === 'BinaryExpression') return isRequestData(n.left, bindings, hops) || isRequestData(n.right, bindings, hops);
+    if (!n) return 0;
+    if (n.type === 'LogicalExpression' || n.type === 'BinaryExpression') return Math.max(requestLength(n.left, bindings, hops), requestLength(n.right, bindings, hops));
     if (['TSAsExpression', 'TSNonNullExpression', 'ParenthesizedExpression', 'AwaitExpression'].includes(n.type)) { n = n.expression ?? n.argument; continue; }
     if (n.type === 'CallExpression' || n.type === 'OptionalCallExpression') {
       const c = n.callee;
       if (c.type === 'Identifier' && c.name === 'String') { n = n.arguments[0]; continue; }
-      if (!c.object) return false;
-      if (c.object.type === 'Identifier' && REQUEST.has(c.object.name) && REQUEST_GETTERS.has(c.property.name)) return true;
+      if (!c.object) return 0;
+      if (c.object.type === 'Identifier' && REQUEST.has(c.object.name) && REQUEST_GETTERS.has(c.property.name)) return HEAD;
       n = c.object; // req.body.name.trim()
       continue;
     }
     if (n.type === 'MemberExpression' || n.type === 'OptionalMemberExpression') {
       const o = n.object;
       const root = (o.type === 'Identifier' && REQUEST.has(o.name)) || (o.property && REQUEST.has(o.property.name));
-      if (root && REQUEST_DATA.has(n.property.name)) return true;
+      if (root && REQUEST_DATA.has(n.property.name)) return IN_BODY.has(n.property.name) ? BODY : HEAD;
       n = o;
       continue;
     }
-    if (n.type === 'Identifier' && hops > 0) return isRequestData(bindings[n.name]?.node, bindings, hops - 1);
-    return false;
+    if (n.type === 'Identifier' && hops > 0) return requestLength(bindings[n.name]?.node, bindings, hops - 1);
+    return 0;
   }
 }
 
@@ -143,6 +146,9 @@ function detectRedosIssues(filePath: string, content: string, ast: any): Diagnos
       codeBefore,
       studyReference: 'Study 10',
       confidence: found.kind === 'exponential' ? 0.95 : short ? 0.9 : 0.7,
+      // The slow kind, which only request data can make long enough, is left out of a default scan: 0 of 5 were real on
+      // applications that the rules had not seen.
+      ...(short ? {} : { experimental: true as const }),
     });
   };
 
@@ -161,9 +167,10 @@ function detectRedosIssues(filePath: string, content: string, ast: any): Diagnos
         const [regexNode, input] = onRegex ? [callee.object, args[0]] : [args[0], callee.object];
         const held = regexNode?.type === 'Identifier' ? names()[regexNode.name]?.node : regexNode;
         const regex = regexOf(held);
-        if (!regex || !isRequestData(input, names())) return;
+        const longest = regex ? requestLength(input, names()) : 0;
+        if (!regex || !longest) return;
         const found = findBacktracking(regex.pattern, regex.flags);
-        if (!found || (found.kind === 'polynomial' && found.hangsAt > BODY)) return;
+        if (!found || (found.kind === 'polynomial' && found.hangsAt > longest)) return;
         onRequest.add(held);
         report(path.node, regex, found, method, held === regexNode ? source(held, onRegex ? callee : null, path.node) : source(held, null, null));
       },

@@ -528,6 +528,8 @@ function analyze(source: string, flags: string): Backtracking | null {
         // A loop with a maximum stops growing: `{0,79}` is slow at 80 characters and no slower at 800.
         if (worst && hangsAt >= worst.hangsAt) continue;
         if (b !== Infinity && hangsAt < 5000 && !(steps(t, n2 * 2, suffix, 3e6) > b * 3)) continue;
+        // The same for a slow one, over a longer stretch: `{8,100}` still grows between 60 and 120 characters.
+        if (b !== Infinity && hangsAt >= 5000 && !(steps(t, n2 * 16, suffix, 3e6) > b * 100)) continue;
         worst = { kind: 'polynomial', text: { ...t, suffix }, hangsAt };
       }
     }

@@ -145,7 +145,7 @@ The action looks for `.codeevolution/baseline.json` at the repo root first, then
 | **Resource** | Experimental, not run by the action (use the CLI with `--category resource`) | Study 06: Resource Leaks |
 | **Bundle** | 1 anti-pattern (a whole library such as lodash in the browser code) | Study 07: Bundle Bloat |
 | **DOM** | Experimental, not run by the action (use the CLI with `--category dom`) | Study 08: DOM Manipulation |
-| **Payload** | 6 anti-patterns (unbounded queries, large returns, API responses, unbounded GraphQL, deep includes, select-star) | Study 09: Large Payloads |
+| **Payload** | 4 anti-patterns (unbounded queries, API responses, deep includes, select-star) | Study 09: Large Payloads |
 | **ReDoS** | 2 anti-patterns (dangerous patterns, regex on user input) | Study 10: ReDoS |
 | **Caching** | Experimental, not run by the action (use the CLI with `--category caching`) | Study 11: Caching |
 

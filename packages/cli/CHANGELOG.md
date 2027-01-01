@@ -5,17 +5,28 @@ All notable changes to `code-evolution-lab` and `@code-evolution/core-engine`.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.0.0] - 2026-12-31
+## [2.0.0] - 2027-01-01
 
-The last four categories were checked against real code: loops, bundle size, DOM and caching. With that,
-every category has been. In 1.8.0 those four made about 65,000 findings in 51 open-source applications, and
-nearly all of them were wrong or did not matter. A default scan now makes 14 of them.
+**A rule now runs by default only if at least half of its findings are real, on applications that it was not tuned on.**
+What "real" means is written down before any finding is read, and a second reader labels the same findings without seeing
+the first labels. Every category that is on has passed this. Loops, DOM, caching and resource leaks have not, and are off.
 
-The new rules were scored on repositories kept apart, against a bar set beforehand: a rule runs by default
-only if at least half of its findings there are real. One of the six new rules got there.
+| Category | Real | Default scan |
+|---|---|---|
+| Memory leaks | 26 of 29, 19 of them in one application | On |
+| Blocking I/O | 54 of 70 | On, for calls that a request handler leads to |
+| Missing indexes | foreign keys 44 of 60, filters 52 of 67, sorts 0 of 2 | On, without sorts |
+| Payloads | 22 of 40, 19 of 30, 26 of 30, 18 of 30, and 11 of 30 | On, without the last one (`large-return`) and `unbounded-graphql`, which had no findings to score |
+| Bundle size | 17 of 28, and 1 of 3 | On, without the last one (`icon-set-by-name`) |
+| ReDoS | 31 of 55, and 0 of 5 for request data that needs a long text | On, without the slow kind |
+| N+1 | 42 of 80 | On |
+| Loops | 24 of 51 | Off |
+| Caching | 2 of 13 | Off |
+| Resource leaks | 2 of 122, on the code it was tuned on | Off |
+| DOM | 0 of 2 | Off |
 
-Then the categories that make up most of a default scan were held to the same bar: blocking I/O, missing indexes, N+1
-and payloads. Most of what they reported was not worth changing either.
+A default scan of 51 open-source applications makes 1,391 findings. With 1.8.0 it was more than 70,000, about 65,000 of them
+from loops, bundle size, DOM and caching, whose old rules were nearly always wrong or reported what did not matter.
 
 ### Upgrading
 
@@ -41,6 +52,8 @@ and payloads. Most of what they reported was not worth changing either.
   `--category payload` you still get all of them.
 - **N+1 queries are left out of a default scan** in migrations, seeds and scripts, in loops over a list written out in the
   code, and where a round waits for a request or already asks for a block of rows. `--category n1` has them.
+- **`redos/regex-user-input` no longer reports the slow kind by default**: a regex that needs more than 2,000 characters of request data
+  to hang. Name the category to see them.
 - **Blocking calls that no request handler leads to are left out** of a default scan. Name the category, or use
   `--experimental`, to see them.
 - **The GitHub Action** runs the default rules, so it no longer comments on loops, DOM or caching. No rule in
@@ -81,6 +94,13 @@ and payloads. Most of what they reported was not worth changing either.
   column in a `where` that had no index, next to a primary key too. One finding per missing index. On 52
   applications kept apart for scoring 52 of its 67 findings were real.
 - `index/missing-sort-index` is experimental, and reports only the first rows of a sorted table. 0 of 2 real.
+- `memory/*`: on 52 applications kept apart, 26 of 29 findings were leaks, 19 of them in one application.
+- `redos/*`: on the same 52, 31 of 55 sampled findings of `dangerous-pattern` hang for a second and can get a text that does it.
+  For `regex-user-input` it was 0 of 5: four match an address or a header, and Node refuses more than 16 KB of those. The rule now
+  knows that limit, and no longer takes a loop with a maximum, such as `{8,100}`, for one that keeps growing. Build tools and
+  copies of jQuery plugins are skipped.
+- `index/missing-fk-index`: on the same 52, 44 of 60 sampled findings were real. A model that is in several schemas is now reported
+  once, and a key of two columns is left alone if an index leads with the one that holds the parent's generated id.
 - `blocking-io/*`: on 74 applications kept apart, 54 of 70 sampled findings of a default scan were real.
   `randomBytes` is `low` everywhere, because it takes a microsecond or two.
 - `loop/sequential-await`, `loop/nested-loops`, `loop/nested-array-methods`,
@@ -93,11 +113,14 @@ and payloads. Most of what they reported was not worth changing either.
 - **`--solutions` for N+1 queries was wrong, and is rewritten.** It put a call to a `batchQuery` that does not exist
   before the loop, left the query inside, and said that the loop used cached data. Of 1,125 findings in 51
   applications 744 got such code, and 231 of those were not even valid syntax. Now a loop is rewritten only if the
-  batched form can be read from it: 12 of the 1,125. The others get a note (`n1-refactor`) that says what to batch, and
-  why there is no code. The solution types `batch-query-before-loop`, `prisma-include`, `sequelize-include` and
+  batched form can be read from it, and nothing else in the loop is waited for, because a row loaded before the loop could be
+  out of date by then. That leaves 2 of 2,815 findings in 103 applications. The others get a note (`n1-refactor`) that says what
+  to batch, and why there is no code. The solution types `batch-query-before-loop`, `prisma-include`, `sequelize-include` and
   `memoization` are gone.
 - `--solutions` for row limits no longer guesses the library from a method name. It added `.limit(100)` to methods of a
   project's own classes, and MikroORM's option to a TypeORM call. 181 of 1,655 suggestions are gone, a few of them right.
+  The limit goes before options that are not written out at the query (`...pagination`), so that a limit in them still counts.
+- `--solutions` for indexes advises `prisma db push` for MongoDB, which has no migrations.
 - `--solutions` for blocking calls: nothing for an object of the project that has a method of Node's name, where the
   new code would have waited forever, and nothing for `randomBytes`, which is faster than its async form. In TypeScript
   the promise has a type.
